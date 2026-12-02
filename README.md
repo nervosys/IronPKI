@@ -32,8 +32,69 @@ become one implementation.
 
 The crate is `no_std` with `alloc` without its default `std` feature, forbids
 unsafe code, and depends only on IronCrypto (`ic-core`, `ic-sig`, `ic-pkix`,
-`ic-hash`, 0.3.1 or later). Signatures are verified by `ic-sig`, and the tests
+`ic-hash`, 0.4.0 or later). Signatures are verified by `ic-sig`, and the tests
 sign with its `SoftwareSigner`; nothing here implements a primitive.
+
+## Post-quantum certificate migration
+
+IronPKI can issue and verify X.509 certificates with ML-DSA-44, ML-DSA-65
+and ML-DSA-87 keys. Record the deployed leaf and CA key algorithms, the
+signature schemes on accepted path links, and which trust anchors and
+firmware-backed keys must be replaced. A successful
+`x509::verify_chain` reports the leaf key type, verified link schemes and
+the identity of the selected anchor in `ChainReport`. Inventory configured
+anchors separately so that a snapshot includes roots unused by those paths.
+Prioritize long-lived credentials and hardware roots of trust when planning
+the transition.
+
+Keep separate trust stores and verification policies for existing and
+post-quantum cohorts. For example, an endpoint that requires ML-DSA-87
+server authentication can use the following policy with a provisioned
+ML-DSA-87 trust store:
+
+```rust
+use ironpki::{
+    Error, ErrorKind, Limits, Purpose, Result,
+    sign::{PublicKey, SignatureAlgorithm},
+    x509::{self, Certificate, ChainReport, RootStore, ServerName, VerifyOptions},
+};
+
+fn verify_mldsa87_server(
+    leaf: &[u8],
+    intermediates: &[&[u8]],
+    roots: &RootStore,
+    server_name: &ServerName<'_>,
+    now: u64,
+) -> Result<ChainReport> {
+    if !matches!(
+        Certificate::parse(leaf)?.subject_public_key()?,
+        PublicKey::MlDsa87(_)
+    ) {
+        return Err(Error::new(
+            ErrorKind::PolicyViolation,
+            "server key must be ML-DSA-87",
+        ));
+    }
+
+    let mut opts = VerifyOptions::new(
+        now,
+        Purpose::TlsServer,
+        &[SignatureAlgorithm::MlDsa87],
+        Limits::ONLINE,
+    );
+    opts.accept_anchor_as_leaf = false;
+    let report = x509::verify_chain(leaf, intermediates, roots, &opts)?;
+    x509::verify_name(leaf, server_name)?;
+    Ok(report)
+}
+```
+
+The allowlist covers signatures on path links. Check the leaf public key
+separately because an ML-DSA CA can sign a certificate containing a classical
+leaf key. The example also requires a path to an issuing anchor. TLS
+proof-of-possession and negotiation of a post-quantum key exchange are
+enforced by the TLS implementation.
+[NSA transition guidance](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/)
 
 ## Plan
 
