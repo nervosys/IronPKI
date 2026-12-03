@@ -563,14 +563,10 @@ impl<'p, 'a> Walk<'p, 'a> {
                 return Ok(true);
             }
         }
-        if self.by_any(level)
+        Ok(self.by_any(level)
             && self.some_expected(level - 1, &mut |walk, policy| {
                 Ok(walk.node(level, policy)? && visit(walk, policy)?)
-            })?
-        {
-            return Ok(true);
-        }
-        Ok(false)
+            })?)
     }
 
     /// Whether `visit` accepts some policy, other than anyPolicy, that a
