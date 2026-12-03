@@ -2680,6 +2680,81 @@ AAAA
         assert!(!check_under(&good, &[]).unwrap());
     }
 
+    /// REQ-CFG-010: under the CNSA 2.0 allowlist a CRL signed by an
+    /// ML-DSA-87 CA shows a certificate good and its listing revokes, and a
+    /// CRL signed by an ML-DSA-65 CA is refused: it does neither. Under the
+    /// default allowlist the ML-DSA-65 CRL counts, so the refusal is the
+    /// CNSA 2.0 list's doing.
+    #[test]
+    fn crls_under_the_cnsa2_allowlist_take_ml_dsa_87_and_refuse_ml_dsa_65() {
+        let mut rng = ic_drbg::Rng::from_os().unwrap();
+        let now = 1_800_000_000;
+        for (kind, accepted) in [(KeyKind::MlDsa87, true), (KeyKind::MlDsa65, false)] {
+            let ca_key = SigningKey::generate(kind, &mut rng).unwrap();
+            let ca_params = |cn, ca: bool| CertificateParams {
+                subject_cn: cn,
+                dns_names: if ca { &[] } else { &["leaf.test"] },
+                ip_addresses: &[],
+                uris: &[],
+                not_before: now - 86_400,
+                not_after: now + 86_400 * 30,
+                is_ca: ca,
+                path_len: if ca { Some(0) } else { None },
+                usage: if ca { &[] } else { &[Purpose::TlsServer] },
+                serial: [5; 16],
+            };
+            let ca = x509::self_signed(&ca_params("PQ CA", true), &ca_key, &mut rng).unwrap();
+            let leaf_key = SigningKey::generate(kind, &mut rng).unwrap();
+            let leaf = x509::issue(
+                &ca_params("leaf", false),
+                leaf_key.spki(),
+                &ca,
+                &ca_key,
+                &mut rng,
+            )
+            .unwrap();
+            let issuer = Certificate::parse(&ca).unwrap();
+            let subject = Certificate::parse(&leaf).unwrap();
+            let serial = subject.serial().to_vec();
+            let mut crl_for = |revoked: &[(&[u8], u64)]| {
+                build(&ca, &ca_key, revoked, now - 60, now + 3600, 1, &mut rng).unwrap()
+            };
+            let good = crl_for(&[]);
+            let listing = crl_for(&[(&serial, now - 30)]);
+            let check_under = |crl: &[u8], allowed: &[SignatureScheme]| {
+                let mut store = CrlStore::new();
+                store.add_der(crl).unwrap();
+                check(
+                    &subject,
+                    issuer.subject,
+                    issuer.spki,
+                    issuer.ext.key_usage,
+                    &store,
+                    now,
+                    allowed,
+                )
+            };
+            let cnsa2 = crate::sign::CNSA2_ALGORITHMS;
+            if accepted {
+                assert!(check_under(&good, cnsa2).unwrap());
+                assert_eq!(
+                    check_under(&listing, cnsa2).unwrap_err().kind(),
+                    ErrorKind::CertificateRevoked
+                );
+            } else {
+                assert!(!check_under(&good, cnsa2).unwrap());
+                assert!(!check_under(&listing, cnsa2).unwrap());
+                assert!(check_under(&good, crate::sign::VERIFY_SCHEMES).unwrap());
+                assert_eq!(
+                    check_under(&listing, crate::sign::VERIFY_SCHEMES)
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::CertificateRevoked
+                );
+            }
+        }
+    }
+
     /// REQ-CRL-018: issued CRL numbers are nonnegative minimal INTEGERs
     /// (RFC 5280 section 5.2.3), so a value whose top bit is set gains a
     /// leading zero octet and is accepted by the parser.

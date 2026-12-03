@@ -42,12 +42,12 @@ sign with its `SoftwareSigner`; nothing here implements a primitive.
 ## Post-quantum certificates and CNSA 2.0
 
 NSA's press release of 2026-12-02, [NSA Advises Immediate Transition to
-Post-Quantum Cryptography to Protect National Security Systems][nsa], tells
-owners, operators and vendors of national security systems to "prioritize
-implementation of Commercial National Security Algorithm Suite 2.0 (CNSA 2.0)"
-and, among other things, to "inventory cryptographic dependencies, including
-public-key algorithms, digital signatures, and firmware validation
-mechanisms" and to "prioritize quantum-resistant firmware signatures and
+Post-Quantum Cryptography to Protect National Security Systems][nsa], says
+"NSS owners and operators must prioritize implementation of Commercial
+National Security Algorithm Suite 2.0 (CNSA 2.0)". Among the actions it then
+tells organizations to prioritize are "Inventory cryptographic dependencies,
+including public-key algorithms, digital signatures, and firmware validation
+mechanisms" and "Prioritize quantum-resistant firmware signatures and
 hardware roots of trust". It is named here as the companion to the NSA
 advisory "Immediate Actions to Push Toward Post-Quantum", which has not been
 read for this document.
@@ -66,7 +66,7 @@ FIPS 140-3 validated, and nothing here is approved by NSA.
 | Composite ML-DSA (draft-ietf-lamps-pq-composite-sigs) | Not supported. IronCrypto 0.4.0 verifies them, but IronPKI refuses such a key or signature algorithm as `unsupported-certificate`. |
 | SLH-DSA (FIPS 205, all twelve parameter sets) | Not supported in certificates, for the same reason. |
 | HSS/LMS (RFC 8554, SP 800-208) | Not supported in certificates, for the same reason. IronCrypto 0.4.0 reads an HSS/LMS key in an X.509 `SubjectPublicKeyInfo` (RFC 9802 is the X.509 profile for HSS and XMSS; RFC 9708 is the CMS profile, and RFC 9802 points to it for the HSS identifier) and verifies a signature; IronPKI does not use either. |
-| XMSS | Not in IronCrypto 0.4.0. Verification is in progress for a later IronCrypto release. |
+| XMSS | Not in IronCrypto 0.4.0; XMSS verification is available from the next IronCrypto release. |
 | ML-KEM-1024 | A certificate with an ML-KEM-1024 key is recognised by its algorithm and passes `x509::check_cnsa2_keys`; its key is not read. |
 
 ### Gaps against CNSA 2.0
