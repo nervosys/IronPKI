@@ -25,6 +25,7 @@
 
 extern crate alloc;
 
+pub mod cnsa;
 pub mod error;
 #[cfg(all(test, feature = "std"))]
 mod hardening_tests;

@@ -19,6 +19,62 @@ in its 0.4.0.
 It has not been independently reviewed, and neither it nor IronCrypto is
 FIPS 140-3 validated.
 
+## Defaults
+
+**Unreleased (branch `cnsa-hybrid`).** The released IronPKI 0.4.1 has none of this; it is in the CHANGELOG under Unreleased.
+These follow NSA's CNSA 2.0 profile as the owner chose it ("CNSA first, PQ
+fallback", 2026-12-03). They are not a validated module and not an
+NSA-approved configuration; IronCrypto is not CMVP validated.
+
+IronPKI generates no keys and has no command line: the caller supplies keys as
+`Signer`s and the library issues and validates. What the default changes is
+therefore the policy an issuance is held to when none is named, and what a
+validation reports.
+
+| | Before | Now |
+| --- | --- | --- |
+| `IssuancePolicy::default()` | did not exist; `issue` and `self_signed` were `General` | `Cnsa`: P-384 keys only, signed with ECDSA P-384 and SHA-384; no P-256, Ed25519 or RSA below 3072 |
+| Post-quantum chain | issued under `General`, with any ML-DSA | `IssuancePolicy::CnsaPostQuantum`: ML-DSA-87 keys signed by ML-DSA-87 only, the second chain for `verify_cnsa_dual` |
+| `issue`, `self_signed` | `General` | unchanged: a caller who passes a key has chosen it. Use the `_with_policy` forms with `IssuancePolicy::default()` for the CNSA default |
+| Validation of classical paths | accepted, silently | accepted, and reported: `ChainReport::cnsa` |
+
+`verify_chain` still accepts classical paths, ECDSA P-256 and RSA among them,
+because the public web PKI is classical and a signature is not open to
+harvest-now-decrypt-later. Each such path is now visible in its result. A
+`ChainReport` carries a `CnsaStanding`: `Meets` when every key is ECDSA P-384
+and every link ECDSA P-384 with SHA-384, otherwise a `CnsaDiagnostic` with the
+keys and schemes outside the policy, why they were accepted, and the CNSA option
+(issue with `IssuancePolicy::Cnsa`, add an ML-DSA-87 chain, check both with
+`verify_cnsa_dual`; IronPKI does the issuing, as one way to get there).
+`CnsaDiagnostic::to_json` renders it. `Issued::cnsa_standing` and
+`certificate_cnsa_standing` report a certificate the same way. The report never
+changes whether a path validates. `verify_cnsa_chain` is the exclusive profile
+and refuses every classical path outside P-384.
+
+`verify_chain_fixed`, the allocation-free search, does not carry the report.
+
+## Recommended deployment
+
+IronPKI is one member of the IronSecurity stack; for the other jobs use the
+stack's product, with its status today.
+
+| Job | Use | Status |
+| --- | --- | --- |
+| PKI | IronPKI (this crate) | 0.4.1 released; the CNSA default is on branch `cnsa-hybrid`, unreleased |
+| TLS servers and clients | IronSocketLayer, or rustls with IronCrypto's `ic-rustls` provider | IronSocketLayer 0.7.1 and IronCrypto released |
+| Files and signatures | IronPrivacyGuard | 0.4.1 released; experimental, pre-1.0, not a drop-in GnuPG replacement |
+| Key custody | IronKeys | 0.2.x released |
+| Primitives | IronCrypto | 0.4.0 released |
+| SSH | IronSecureShell | in development, private repository, not released |
+| S/MIME | IronSecureMail | in development, private repository, not released |
+
+Browsers: the stack ships none. Terminate TLS with IronSocketLayer or
+`ic-rustls`; current browsers offer X25519MLKEM768, so they get the
+post-quantum hybrid, and SecP384r1MLKEM1024 needs a client that offers it, such
+as IronSocketLayer, `ic-rustls` or OpenSSL 3.5 and later. VPN: the stack has no
+IPsec/IKE or WireGuard-compatible VPN today. TUNDRA (private, in development, not
+yet reviewed) is a secure transport, not a VPN product.
+
 ## Why it exists
 
 The stack has two path validators today: IronSocketLayer's, used for TLS, and
@@ -31,7 +87,8 @@ become one implementation.
 | Item | Purpose |
 | --- | --- |
 | `Purpose` | What a path is validated for: TLS server, TLS client, TPM endorsement key, code signing or S/MIME (email protection), with its extended-key-usage OID |
-| `IssuancePolicy` | The rules an issuance is held to: general, which warns of a CA key below P-384 or RSA-3072, or CNSA, which refuses it and anything outside the CNSA policy |
+| `IssuancePolicy` | The rules an issuance is held to. The default is `Cnsa`: P-384 keys, ECDSA P-384 with SHA-384, and nothing else. `CnsaPostQuantum` issues the ML-DSA-87 chain of a dual pair. `General`, by name, warns of a CA key below P-384 or RSA-3072 |
+| `CnsaStanding` | Part of every `ChainReport`: whether the validated path is inside the CNSA policy and, if not, what the default accepted outside it, why, and what to use instead |
 | `TrustAnchor` | A caller-chosen anchor: a certificate, or a key-form anchor with its name constraints |
 | `Limits` | Hard bounds on path length, candidates, anchors, signature checks and certificate size, with `DEFAULT` (offline) and `ONLINE` (handshake) presets |
 | `Revocation` | Whether revocation is not checked, checked if supplied, or required |
@@ -64,7 +121,7 @@ FIPS 140-3 validated, and nothing here is approved by NSA.
 | Algorithm | In certificates, CRLs and OCSP responses |
 | --- | --- |
 | ML-DSA-44, -65, -87 (FIPS 204, RFC 9881) | Keys and signatures: parsed, issued and verified. All three are in the default allowlist, `sign::VERIFY_ALGORITHMS`. |
-| Composite ML-DSA (draft-ietf-lamps-pq-composite-sigs) | Not supported. IronCrypto 0.4.0 verifies the ML-DSA + Ed25519/Ed448 composites, which are outside both CNSA suites, but IronPKI refuses such a key or signature algorithm as `unsupported-certificate`. The ML-DSA-87 + ECDSA P-384 composite the CNSA policy needs is not in IronCrypto yet. |
+| Composite ML-DSA (draft-ietf-lamps-pq-composite-sigs) | Not supported, none of them. IronCrypto 0.4.0 verifies the ML-DSA + Ed25519/Ed448 composites, which are outside both CNSA suites, but IronPKI refuses such a key or signature algorithm as `unsupported-certificate`. IronCrypto's branch `cnsa-hybrid` has the ML-DSA-87 + ECDSA P-384 composite (OID 1.3.6.1.5.5.7.6.49, draft-19); see "Composite certificates" below for what adding it here takes. |
 | SLH-DSA (FIPS 205, all twelve parameter sets) | Not supported in certificates, for the same reason. |
 | HSS/LMS (RFC 8554, SP 800-208) | Not supported in certificates, for the same reason. IronCrypto 0.4.0 reads an HSS/LMS key in an X.509 `SubjectPublicKeyInfo` (RFC 9802 is the X.509 profile for HSS and XMSS; RFC 9708 is the CMS profile, and RFC 9802 points to it for the HSS identifier) and verifies a signature; IronPKI does not use either. |
 | XMSS | Not in IronCrypto 0.4.0; XMSS verification is available from the next IronCrypto release. |
@@ -96,6 +153,33 @@ FIPS 140-3 validated, and nothing here is approved by NSA.
   IronCrypto provides ML-DSA-87 + ECDSA P-384. Until then the hybrid is two
   chains, both required (`verify_cnsa_dual`), with separate trust stores for
   each cohort.
+
+### Composite certificates
+
+IronPKI has no composite certificate support for any composite, so the
+ML-DSA-87 + ECDSA P-384 composite was not added: that would be building the
+feature, not extending it. What it would take, on IronCrypto's unreleased
+branch `cnsa-hybrid` (`ic_sig::composite::Composite::MlDsa87EcdsaP384Sha512`,
+verified against draft-ietf-lamps-pq-composite-sigs-19 Appendix E vectors in
+`testvectors/composite-mldsa-draft19.json`):
+
+1. Raise the `ic-*` floor to the IronCrypto release that has the composite;
+   0.4.0 does not.
+2. `sign::public_key`: admit `PublicKey::Composite` (today its `_` arm refuses
+   it), and add the composite's `SignatureAlgorithm` to the policy lists, with
+   the OID and absent algorithm parameters the draft requires, in `x509`'s
+   algorithm-identifier tables, the CRL and OCSP signers and the key-usage and
+   base-size rules.
+3. Policy: put it in `sign::CNSA2_ALGORITHMS` (the exclusivity test already
+   names `mldsa87-ecdsa-p384-sha512` as permitted) and in `is_cnsa_key`, and
+   replace the two-chain `verify_cnsa_dual` by one chain for subjects that
+   present it, keeping the dual form for subjects that do not.
+4. Issuance: a composite `Signer` and a policy variant that certifies only it.
+5. Tests: the draft's certificate-level vectors, which IronCrypto's file does
+   not hold (it has key, message and signature vectors), transcribed from the
+   draft with their provenance recorded, and a break check for each rule.
+
+Until then the hybrid is two chains, both required.
 
 ### The CNSA policy: hybrid with P-384, never lattice-alone
 
@@ -181,7 +265,7 @@ checked against certificates made with PyCA `cryptography`.
 Done: `TrustAnchor` and `Limits` in the validator's interface; a report that
 names its anchor by subject and key; pinning a leaf as an explicit option.
 Done: a traceability matrix, [docs/TRACEABILITY.md](docs/TRACEABILITY.md), of
-168 requirements and the tests that verify them, enforced by a test.
+170 requirements and the tests that verify them, enforced by a test.
 Done: name constraints evaluated for rfc822Name, directoryName and URI names
 as well as DNS names and addresses; certificate policies processed, with the
 caller's own policy inputs; IronSocketLayer 0.4.0 depends on this crate in place

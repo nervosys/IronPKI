@@ -45,6 +45,7 @@ use ic_core::traits::RandomSource;
 
 use ic_core::sig::Signer;
 
+use crate::cnsa::{self, CnsaStanding};
 use crate::error::{Error, ErrorKind, Result};
 #[cfg(test)]
 use crate::sign::SigningKey;
@@ -1899,6 +1900,11 @@ pub struct ChainReport {
     pub crl_checked: bool,
     /// What certificate policy processing established. `REQ-X509-090`.
     pub policy: PolicyOutcome,
+    /// Where the path stands against the CNSA policy: whether every key is
+    /// ECDSA P-384 and every link ECDSA P-384 with SHA-384, or, if not, what
+    /// the default accepted outside it, why, and the CNSA option (owner
+    /// decision D6). A report only: it never changes the outcome.
+    pub cnsa: CnsaStanding,
 }
 
 /// `REQ-CFG-008`: RFC 9151 section 5.2 supports RSA with a modulus of 3072
@@ -3049,6 +3055,7 @@ pub fn verify_chain(
         issuer_spki: leaf.spki.to_vec(),
         crl_checked: false,
         policy: PolicyOutcome::default(),
+        cnsa: CnsaStanding::Meets,
     };
 
     // A leaf that is itself an anchor is pinned: accepted by exact key,
@@ -3066,6 +3073,7 @@ pub fn verify_chain(
             // No key on this path was examined at all.
             report.min_classical_bits = 0;
         }
+        report.cnsa = cnsa::assess(&[report.leaf_key], &[]);
         return Ok(report);
     }
 
@@ -3093,12 +3101,16 @@ pub fn verify_chain(
         .get(anchor)
         .ok_or(Error::new(ErrorKind::Internal, "anchor index"))?;
 
+    let mut kinds = alloc::vec![report.leaf_key];
     for &i in &path {
         let k = search.ints[i].subject_public_key()?;
         report.min_classical_bits = report.min_classical_bits.min(k.classical_bits());
+        kinds.push(k.kind_id());
     }
     let ak = sign::public_key(&a.spki)?;
     report.min_classical_bits = report.min_classical_bits.min(ak.classical_bits());
+    kinds.push(ak.kind_id());
+    report.cnsa = cnsa::assess(&kinds, &report.schemes);
     report.depth = path.len() + 1;
     report.anchor_subject_cn = name_common_name(&a.subject).map(String::from);
     report.anchor_subject = a.subject.clone();
@@ -3855,6 +3867,31 @@ pub enum IssuancePolicy<'a> {
     /// size is still refused here: the policy's classical half is P-384
     /// (owner decision D1). Refusals are `policy-violation`.
     Cnsa,
+    /// The CNSA policy's post-quantum chain, exclusive like
+    /// [`Cnsa`](Self::Cnsa): the parallel chain
+    /// [`verify_cnsa_dual`] requires beside the P-384 one. Every subject key
+    /// must be ML-DSA-87 and the issuer must sign with ML-DSA-87, so a
+    /// P-384 or RSA CA is refused here. Never a policy on its own: ML-DSA-87
+    /// alone is not the CNSA policy (it is hybrid with P-384, owner decision
+    /// D1), so use it only for the second chain of a pair. Refusals are
+    /// `policy-violation`.
+    CnsaPostQuantum,
+}
+
+impl IssuancePolicy<'_> {
+    /// Whether this is one of the exclusive CNSA policies.
+    fn is_exclusive(self) -> bool {
+        matches!(self, Self::Cnsa | Self::CnsaPostQuantum)
+    }
+}
+
+/// With nothing chosen, an issuance is held to the CNSA policy: ECDSA P-384
+/// keys, signed with ECDSA P-384 and SHA-384. [`IssuancePolicy::General`]
+/// stays available by name for a key or CA that cannot meet it.
+impl Default for IssuancePolicy<'_> {
+    fn default() -> Self {
+        Self::Cnsa
+    }
 }
 
 /// Which CA key an [`IssuanceWarning`] is about.
@@ -3900,6 +3937,24 @@ pub struct Issued {
     pub warnings: Vec<IssuanceWarning>,
 }
 
+impl Issued {
+    /// Where the certificate stands against the CNSA policy: its subject key
+    /// and its signature. An issuance under [`IssuancePolicy::General`] of a
+    /// key outside the policy is reported here with the CNSA option. Fails
+    /// only if the certificate cannot be read back.
+    pub fn cnsa_standing(&self) -> Result<CnsaStanding> {
+        certificate_cnsa_standing(&self.certificate)
+    }
+}
+
+/// Where one certificate stands against the CNSA policy: its subject key
+/// and the scheme it is signed with.
+pub fn certificate_cnsa_standing(der: &[u8]) -> Result<CnsaStanding> {
+    let cert = Certificate::parse(der)?;
+    let key = cert.subject_public_key()?;
+    Ok(cnsa::assess(&[key.kind_id()], &[cert.signature_scheme()?]))
+}
+
 /// How a CA key stands against the advisory's base size for roots.
 enum BaseSize {
     Meets,
@@ -3936,12 +3991,12 @@ fn check_ca_key(
 ) -> Result<()> {
     let key = match sign::public_key(spki) {
         Ok(key) => key,
-        Err(_) if policy != IssuancePolicy::Cnsa => return Ok(()),
+        Err(_) if !policy.is_exclusive() => return Ok(()),
         Err(_) => return Err(cnsa_refusal()),
     };
     match (base_size(&key), policy) {
         (BaseSize::Meets, _) => {}
-        (_, IssuancePolicy::Cnsa) => {
+        (_, IssuancePolicy::Cnsa | IssuancePolicy::CnsaPostQuantum) => {
             return Err(Error::new(
                 ErrorKind::PolicyViolation,
                 "NSA CSA PP-26-4956 action 3: a CA key must be P-384, or RSA of 3072 bits or more",
@@ -3995,21 +4050,28 @@ fn apply_issuance_policy(
             &mut warnings,
         )?;
     }
-    if policy != IssuancePolicy::Cnsa {
+    if !policy.is_exclusive() {
         return Ok((default_scheme(issuer_key)?, warnings));
     }
+    let post_quantum = policy == IssuancePolicy::CnsaPostQuantum;
     match sign::public_key(subject_spki) {
-        Ok(key) if is_cnsa_key(&key) => {}
+        Ok(PublicKey::MlDsa87(_)) if post_quantum => {}
+        Ok(key) if !post_quantum && is_cnsa_key(&key) => {}
         _ => return Err(cnsa_refusal()),
     }
+    let permitted = if post_quantum {
+        sign::CNSA2_PQ_CHAIN_ALGORITHMS
+    } else {
+        sign::CNSA2_ALGORITHMS
+    };
     let scheme = issuer_key
         .algorithms()
         .iter()
         .copied()
-        .find(|s| sign::CNSA2_ALGORITHMS.contains(s))
+        .find(|s| permitted.contains(s))
         .ok_or(Error::new(
             ErrorKind::PolicyViolation,
-            "the CNSA policy signs with ECDSA P-384 and SHA-384 only",
+            "the CNSA policy signs with ECDSA P-384 and SHA-384 (ML-DSA-87 on the post-quantum chain) only",
         ))?;
     Ok((scheme, warnings))
 }
@@ -8376,6 +8438,208 @@ mod chain_tests {
             &cnsa_opts(),
         )
         .unwrap();
+    }
+
+    /// REQ-CFG-015: with nothing chosen an issuance is held to the CNSA
+    /// policy, and the post-quantum chain of a dual pair can be issued under
+    /// its own exclusive policy: ML-DSA-87 keys signed by ML-DSA-87 only.
+    #[test]
+    fn default_issuance_is_cnsa_and_the_post_quantum_chain_has_its_own_policy() {
+        assert_eq!(IssuancePolicy::default(), IssuancePolicy::Cnsa);
+        let mut r = rng();
+        // The default refuses what the CNSA policy refuses, P-256 and
+        // Ed25519 and RSA below 3072 included, and issues P-384.
+        let rsa2048 = SigningKey::rsa(ic_rsa::generate(2048, &mut r).unwrap()).unwrap();
+        let mut issuers: Vec<SigningKey> = KeyKind::ALL
+            .iter()
+            .map(|&k| SigningKey::generate(k, &mut r).unwrap())
+            .collect();
+        issuers.push(rsa2048);
+        for issuer in &issuers {
+            let by_default = self_signed_with_policy(
+                &params("CA", &[], true),
+                IssuancePolicy::default(),
+                issuer,
+                &mut r,
+            );
+            assert_eq!(
+                by_default.is_ok(),
+                issuer.kind_id() == "ecdsa-p384",
+                "{}",
+                issuer.kind_id()
+            );
+            // The post-quantum policy takes ML-DSA-87 and nothing else.
+            let pq = self_signed_with_policy(
+                &params("CA", &[], true),
+                IssuancePolicy::CnsaPostQuantum,
+                issuer,
+                &mut r,
+            );
+            assert_eq!(
+                pq.is_ok(),
+                issuer.kind_id() == KeyKind::MlDsa87.id(),
+                "{}",
+                issuer.kind_id()
+            );
+        }
+        // The subject key is held to each policy on its own, not only through
+        // the issuer's scheme: an ML-DSA-87 CA will not certify a P-384 key
+        // on the post-quantum chain, nor a P-384 CA an ML-DSA-87 key on the
+        // classical one.
+        for (policy, issuer_kind, subject_kind) in [
+            (
+                IssuancePolicy::CnsaPostQuantum,
+                KeyKind::MlDsa87,
+                KeyKind::EcdsaP384,
+            ),
+            (IssuancePolicy::Cnsa, KeyKind::EcdsaP384, KeyKind::MlDsa87),
+        ] {
+            let issuer = SigningKey::generate(issuer_kind, &mut r).unwrap();
+            let root = self_signed_with_policy(&params("Root", &[], true), policy, &issuer, &mut r)
+                .unwrap()
+                .certificate;
+            let subject = SigningKey::generate(subject_kind, &mut r).unwrap();
+            let refused = issue_with_policy(
+                &params("leaf", &["leaf.example.com"], false),
+                policy,
+                subject.spki(),
+                &root,
+                &issuer,
+                &mut r,
+            )
+            .unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::PolicyViolation, "{policy:?}");
+        }
+        // A pair issued entirely under the two policies verifies as a dual
+        // chain, and each half has the standing its policy gives it.
+        let chain = |policy: IssuancePolicy, kind: KeyKind| {
+            let mut r = rng();
+            let root_key = SigningKey::generate(kind, &mut r).unwrap();
+            let root =
+                self_signed_with_policy(&params("Root", &[], true), policy, &root_key, &mut r)
+                    .unwrap()
+                    .certificate;
+            let leaf_key = SigningKey::generate(kind, &mut r).unwrap();
+            let leaf = issue_with_policy(
+                &params("leaf", &["leaf.example.com"], false),
+                policy,
+                leaf_key.spki(),
+                &root,
+                &root_key,
+                &mut r,
+            )
+            .unwrap();
+            let mut roots = RootStore::new();
+            roots.add_der(&root).unwrap();
+            (leaf, roots)
+        };
+        let (c_leaf, c_roots) = chain(IssuancePolicy::default(), KeyKind::EcdsaP384);
+        let (q_leaf, q_roots) = chain(IssuancePolicy::CnsaPostQuantum, KeyKind::MlDsa87);
+        let cch = CnsaChain {
+            end_entity: &c_leaf.certificate,
+            intermediates: &[],
+            roots: &c_roots,
+        };
+        let qch = CnsaChain {
+            end_entity: &q_leaf.certificate,
+            intermediates: &[],
+            roots: &q_roots,
+        };
+        verify_cnsa_dual(&cch, &qch, &cnsa_opts()).unwrap();
+        assert_eq!(c_leaf.cnsa_standing().unwrap(), CnsaStanding::Meets);
+        // ML-DSA-87 alone is never the policy: the standing says so.
+        assert!(q_leaf.cnsa_standing().unwrap().is_outside());
+    }
+
+    /// REQ-CFG-016 (D6): the default validator still accepts classical paths,
+    /// and says so. A path inside the CNSA policy reports `Meets`; any other
+    /// reports each key and scheme outside the policy, why it was accepted
+    /// and the CNSA option; the outcome of validation is the same either way.
+    #[test]
+    fn classical_paths_are_accepted_and_reported_with_a_recommendation() {
+        // Inside the policy.
+        let p384 = KeyKind::EcdsaP384;
+        let p = pki([p384, p384, p384]);
+        let report = verify_chain(&p.leaf, &[&p.int], &p.roots, &opts()).unwrap();
+        assert_eq!(report.cnsa, CnsaStanding::Meets);
+        assert!(report.cnsa.diagnostic().is_none());
+        assert_eq!(
+            verify_cnsa_chain(&p.leaf, &[&p.int], &p.roots, &cnsa_opts())
+                .unwrap()
+                .cnsa,
+            CnsaStanding::Meets
+        );
+        // Every other key kind on a uniform path: accepted, and reported.
+        for &k in KeyKind::ALL {
+            if k == p384 {
+                continue;
+            }
+            let p = pki([k, k, k]);
+            let report = verify_chain(&p.leaf, &[&p.int], &p.roots, &opts()).unwrap();
+            let d = report.cnsa.diagnostic().unwrap_or_else(|| panic!("{k:?}"));
+            assert_eq!(d.keys, [k.id()], "{k:?}");
+            assert!(d.recommendation.contains("IssuancePolicy::Cnsa"));
+            assert!(d.recommendation.contains("verify_cnsa_dual"));
+            assert!(d.reason.contains("interoperability"));
+        }
+        // A mixed path names only what is outside: a P-256 leaf under a
+        // P-384 root and intermediate.
+        let p = pki([p384, p384, KeyKind::EcdsaP256]);
+        let report = verify_chain(&p.leaf, &[&p.int], &p.roots, &opts()).unwrap();
+        let d = report.cnsa.diagnostic().unwrap();
+        assert_eq!(d.keys, [KeyKind::EcdsaP256.id()]);
+        // The P-384 issuers signed the leaf: no link scheme is outside.
+        assert!(d.schemes.is_empty());
+        // A classical-signed link is named by scheme.
+        let p = pki([KeyKind::EcdsaP256, p384, p384]);
+        let report = verify_chain(&p.leaf, &[&p.int], &p.roots, &opts()).unwrap();
+        let d = report.cnsa.diagnostic().unwrap();
+        assert_eq!(d.keys, [KeyKind::EcdsaP256.id()]);
+        assert_eq!(d.schemes, [SignatureScheme::EcdsaP256Sha256.id()]);
+        // The JSON form carries the same facts.
+        let json = ic_json::parse(&d.to_json()).unwrap();
+        assert_eq!(
+            json.get("standing").and_then(|v| v.as_str()),
+            Some("outside-cnsa")
+        );
+        assert!(
+            json.get("recommendation")
+                .and_then(|v| v.as_str())
+                .is_some()
+        );
+        assert_eq!(
+            json.get("schemes")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len()),
+            Some(1)
+        );
+        // A pinned leaf is reported by its key.
+        let p = pki([p384, p384, KeyKind::EcdsaP256]);
+        let mut pinned = RootStore::new();
+        pinned.add_der(&p.leaf).unwrap();
+        let mut o = opts();
+        o.accept_anchor_as_leaf = true;
+        let report = verify_chain(&p.leaf, &[], &pinned, &o).unwrap();
+        assert!(report.cnsa.is_outside());
+        // An issuance under the general policy of a key outside the policy
+        // is reported through the same type.
+        let mut r = rng();
+        let key = SigningKey::generate(KeyKind::Ed25519, &mut r).unwrap();
+        let issued = self_signed_with_policy(
+            &params("CA", &[], true),
+            IssuancePolicy::General,
+            &key,
+            &mut r,
+        )
+        .unwrap();
+        assert_eq!(
+            issued.cnsa_standing().unwrap().diagnostic().unwrap().keys,
+            [KeyKind::Ed25519.id()]
+        );
+        assert_eq!(
+            certificate_cnsa_standing(&issued.certificate).unwrap(),
+            issued.cnsa_standing().unwrap()
+        );
     }
 
     /// REQ-CFG-014: the CNSA policy is exclusive (NSA CSA PP-26-4956,

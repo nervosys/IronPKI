@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Changed: CNSA 2.0 is the default
+The stack's decision of 2026-12-03 ("CNSA first, PQ fallback"): with nothing
+chosen, issuance follows NSA's CNSA 2.0 profile. It is not a validated module
+and not an NSA-approved configuration.
+
+- **`IssuancePolicy::default()` is `Cnsa`** (new; there was no default).
+  Under it only ECDSA P-384 keys are certified and only ECDSA P-384 with
+  SHA-384 signs: no P-256, Ed25519 or RSA below 3072 by default.
+  **Opting back:** pass `IssuancePolicy::General` (or
+  `GeneralWithLegacyRsa2048`) to `issue_with_policy` and
+  `self_signed_with_policy`.
+- **Migration:** `issue` and `self_signed` are unchanged and still
+  `General`, because the caller chose the key. A caller who wants the default
+  moves to the `_with_policy` forms with `IssuancePolicy::default()`; one who
+  passes a P-256, Ed25519 or small RSA key there will now get
+  `policy-violation`. Existing certificates and keys validate as before.
+- **`IssuancePolicy::CnsaPostQuantum`**: issues the ML-DSA-87 chain that
+  `verify_cnsa_dual` needs beside the P-384 chain (ML-DSA-87 subject keys,
+  signed by ML-DSA-87). Never a policy on its own (REQ-CFG-015).
+- **Classical paths stay accepted by `verify_chain`, and are now reported**
+  (owner decision D6). `ChainReport::cnsa` is a `CnsaStanding`: `Meets`, or an
+  `Outside` diagnostic naming the keys and schemes outside the policy, why they
+  were accepted and the CNSA option; `CnsaDiagnostic::to_json` renders it.
+  `Issued::cnsa_standing` and `x509::certificate_cnsa_standing` do the same for
+  a certificate. Validation outcomes are unchanged; `ChainReport` is
+  `#[non_exhaustive]`, so the new field breaks no caller (REQ-CFG-016).
+  `verify_chain_fixed` does not carry it.
+- Not done: the ML-DSA-87 + ECDSA P-384 composite certificate. IronPKI supports
+  no composite today; the README's "Composite certificates" lists what it
+  would take.
+
 ### Added
 - A CNSA policy, hybrid with P-384 and never lattice-alone (the stack
   owner's decision of 2026-12-03). `sign::CNSA2_ALGORITHMS` is its signature
