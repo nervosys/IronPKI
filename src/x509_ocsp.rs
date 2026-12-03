@@ -975,6 +975,64 @@ mod tests {
         build_response(&f.leaf, &f.ca, &f.ca_key, status, this, next, &mut rng).unwrap()
     }
 
+    /// REQ-CFG-010: an OCSP response signed by an ML-DSA-87 CA is accepted
+    /// under the CNSA 2.0 allowlist, and one signed by an ML-DSA-65 CA is
+    /// refused as a policy violation under it.
+    #[test]
+    fn ocsp_under_the_cnsa2_allowlist_takes_ml_dsa_87_and_refuses_ml_dsa_65() {
+        let mut rng = ic_drbg::Rng::from_os().unwrap();
+        let now = 1_800_000_000;
+        for (kind, accepted) in [(KeyKind::MlDsa87, true), (KeyKind::MlDsa65, false)] {
+            let ca_key = SigningKey::generate(kind, &mut rng).unwrap();
+            let ca_params = |cn, ca: bool| CertificateParams {
+                subject_cn: cn,
+                dns_names: if ca { &[] } else { &["leaf.test"] },
+                ip_addresses: &[],
+                uris: &[],
+                not_before: now - 86_400,
+                not_after: now + 86_400 * 30,
+                is_ca: ca,
+                path_len: if ca { Some(0) } else { None },
+                usage: if ca { &[] } else { &[Purpose::TlsServer] },
+                serial: [5; 16],
+            };
+            let ca = x509::self_signed(&ca_params("PQ CA", true), &ca_key, &mut rng).unwrap();
+            let leaf_key = SigningKey::generate(kind, &mut rng).unwrap();
+            let leaf = x509::issue(
+                &ca_params("leaf", false),
+                leaf_key.spki(),
+                &ca,
+                &ca_key,
+                &mut rng,
+            )
+            .unwrap();
+            let response = build_response(
+                &leaf,
+                &ca,
+                &ca_key,
+                CertStatus::Good,
+                now,
+                now + 3600,
+                &mut rng,
+            )
+            .unwrap();
+            let issuer = Certificate::parse(&ca).unwrap();
+            let verdict = verify_response(
+                &response,
+                &leaf,
+                issuer.subject,
+                issuer.spki,
+                now,
+                crate::sign::CNSA2_ALGORITHMS,
+            );
+            if accepted {
+                assert_eq!(verdict.unwrap().status, CertStatus::Good);
+            } else {
+                assert_eq!(verdict.unwrap_err().kind(), ErrorKind::PolicyViolation);
+            }
+        }
+    }
+
     /// REQ-OCSP-030: malformed responseType OIDs retain structural errors;
     /// complete unknown types retain the non-basic response context. The signed
     /// BasicOCSPResponse is unchanged across all outer-identifier cases.

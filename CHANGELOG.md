@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `sign::CNSA2_ALGORITHMS` (`[ML-DSA-87]`, REQ-CFG-010): the allowlist for a
+  CNSA 2.0 deployment. With `x509::check_cnsa2_keys` it holds both the
+  signatures on a path, its CRLs and its OCSP responses, and the keys in
+  its certificates, to the suite.
+
+### Verification
+- Tests for ML-DSA-87 end-entity, intermediate and root certificates, CRLs
+  and OCSP responses under that list, for the refusal of ML-DSA-44 and
+  ML-DSA-65, and for the refusal of SLH-DSA, HSS/LMS and composite keys and
+  signature algorithms as unsupported (REQ-CFG-011).
+
+### Documentation
+- The README states what IronPKI supports for post-quantum signatures on
+  IronCrypto 0.4.0, and the gaps against CNSA 2.0: no HSS/LMS, SLH-DSA or
+  composite certificates, and no firmware or code-signature verification.
+  It cites NSA's 2026-12-02 press release. It does not claim validation of
+  any kind.
+
 ## 0.5.0 (2026-11-10)
 
 Requires IronCrypto 0.4.0, below 0.5. Nothing in IronPKI's own API changed,

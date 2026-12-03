@@ -47,6 +47,15 @@ pub const VERIFY_ALGORITHMS: &[SignatureAlgorithm] = &[
     SignatureAlgorithm::MlDsa44,
 ];
 
+/// The signature schemes the CNSA 2.0 certificate profile allows on a path:
+/// ML-DSA-87 alone (draft-jenkins-cnsa2-pkix-profile-05 section 4). Pass it as
+/// `VerifyOptions::allowed_schemes` and every certificate link, CRL and OCSP
+/// response is held to ML-DSA-87; ML-DSA-44, ML-DSA-65 and every classical
+/// scheme are refused. It limits signatures only. The keys in certificates
+/// are held to the suite by `x509::check_cnsa2_keys`, which a CNSA 2.0
+/// deployment needs as well (`REQ-CFG-010`).
+pub const CNSA2_ALGORITHMS: &[SignatureAlgorithm] = &[SignatureAlgorithm::MlDsa87];
+
 #[cfg(test)]
 pub(crate) const VERIFY_SCHEMES: &[SignatureAlgorithm] = VERIFY_ALGORITHMS;
 

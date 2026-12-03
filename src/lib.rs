@@ -4,6 +4,10 @@
 //! one in IronPrivacyGuard, and certificate encoding and issuance in
 //! IronCrypto's `ic-pkix`. IronPKI is where they become one.
 //!
+//! The stack is IronCrypto, IronProof, IronEvidence, IronKeys, IronPKI,
+//! IronPrivacyGuard and IronSocketLayer. IronWall and IronFortress consume
+//! it; they are not members.
+//!
 //! # Status
 //!
 //! The extraction is in progress. [`x509`] is IronSocketLayer 0.3.4's

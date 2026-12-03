@@ -7684,6 +7684,167 @@ mod chain_tests {
         assert_eq!(report.min_classical_bits, 128);
     }
 
+    /// REQ-CFG-010: `CNSA2_ALGORITHMS` as the allowlist admits paths and CRLs
+    /// signed with ML-DSA-87, and refuses ML-DSA-44 and ML-DSA-65 on any link.
+    /// The allowlist does not read the keys inside certificates;
+    /// `check_cnsa2_keys` does.
+    #[test]
+    fn cnsa2_allowlist_admits_ml_dsa_87_paths_and_refuses_smaller_parameter_sets() {
+        let cnsa2 = || {
+            VerifyOptions::new(
+                NOW,
+                Purpose::TlsServer,
+                sign::CNSA2_ALGORITHMS,
+                Limits::ONLINE,
+            )
+        };
+        let k87 = KeyKind::MlDsa87;
+        let p = pki([k87, k87, k87]);
+        let report = verify_both(&p.leaf, &[&p.int], &p.roots, &cnsa2()).unwrap();
+        assert_eq!(report.leaf_key, k87.id());
+        assert_eq!(
+            report.schemes,
+            [SignatureScheme::MlDsa87, SignatureScheme::MlDsa87]
+        );
+        check_cnsa2_keys([p.leaf.as_slice(), &p.int, &p.root].into_iter()).unwrap();
+
+        // An ML-DSA-87 end-entity certificate issued directly by the CA.
+        let mut r = rng();
+        let leaf_key = SigningKey::generate(k87, &mut r).unwrap();
+        let direct = issue(
+            &params("direct", &["leaf.example.com"], false),
+            leaf_key.spki(),
+            &p.root,
+            &p.root_key,
+            &mut r,
+        )
+        .unwrap();
+        let report = verify_both(&direct, &[], &p.roots, &cnsa2()).unwrap();
+        assert_eq!(report.schemes, [SignatureScheme::MlDsa87]);
+
+        // A smaller parameter set on a signing link is refused, whichever
+        // link it is. A smaller leaf key signs nothing, so the allowlist
+        // does not see it; only the key rule does.
+        for small in [KeyKind::MlDsa44, KeyKind::MlDsa65] {
+            for kinds in [[small, small, small], [k87, small, k87], [small, k87, k87]] {
+                let q = pki(kinds);
+                let result = verify_both(&q.leaf, &[&q.int], &q.roots, &cnsa2());
+                assert!(result.is_err(), "{kinds:?}");
+            }
+            let q = pki([k87, k87, small]);
+            verify_both(&q.leaf, &[&q.int], &q.roots, &cnsa2()).unwrap();
+            assert_eq!(
+                check_cnsa2_keys([q.leaf.as_slice()].into_iter())
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::PolicyViolation
+            );
+        }
+        // Each of those chains is fine under the default allowlist, so the
+        // refusal above is the CNSA 2.0 list's doing.
+        let q = pki([KeyKind::MlDsa44, KeyKind::MlDsa44, KeyKind::MlDsa44]);
+        verify_both(&q.leaf, &[&q.int], &q.roots, &opts()).unwrap();
+
+        // An ML-DSA-87 CA can sign a classical leaf key, and the allowlist
+        // lets it through; the key rule does not.
+        let q = pki([k87, k87, KeyKind::EcdsaP384]);
+        verify_both(&q.leaf, &[&q.int], &q.roots, &cnsa2()).unwrap();
+        assert_eq!(
+            check_cnsa2_keys([q.leaf.as_slice()].into_iter())
+                .unwrap_err()
+                .kind(),
+            ErrorKind::PolicyViolation
+        );
+
+        // CRLs signed by ML-DSA-87 CAs satisfy a required-CRL policy, and a
+        // listing revokes.
+        let serial = Certificate::parse(&p.leaf).unwrap().serial().to_vec();
+        let crl_for = |ca: &[u8], key: &SigningKey, revoked: &[(&[u8], u64)]| {
+            crl::build(ca, key, revoked, NOW - 60, NOW + 3600, 1, &mut rng()).unwrap()
+        };
+        let mut store = crl::CrlStore::new();
+        store.add_der(&crl_for(&p.root, &p.root_key, &[])).unwrap();
+        store.add_der(&crl_for(&p.int, &p.int_key, &[])).unwrap();
+        let mut o = cnsa2();
+        o.crls = Some(&store);
+        o.require_crl = true;
+        let report = verify_both(&p.leaf, &[&p.int], &p.roots, &o).unwrap();
+        assert!(report.crl_checked);
+        let mut revoking = crl::CrlStore::new();
+        revoking
+            .add_der(&crl_for(&p.root, &p.root_key, &[]))
+            .unwrap();
+        revoking
+            .add_der(&crl_for(&p.int, &p.int_key, &[(&serial, NOW - 30)]))
+            .unwrap();
+        o.crls = Some(&revoking);
+        assert_eq!(
+            err(verify_both(&p.leaf, &[&p.int], &p.roots, &o)),
+            ErrorKind::CertificateRevoked
+        );
+    }
+
+    /// REQ-CFG-011: a key or signature algorithm of SLH-DSA, HSS/LMS or a
+    /// composite ML-DSA is not one this crate validates in a certificate,
+    /// though IronCrypto verifies those signatures. Each is refused as
+    /// unsupported, never accepted and never read as another algorithm, and
+    /// none is in the default allowlist.
+    #[test]
+    fn slh_dsa_hss_lms_and_composite_keys_and_signatures_are_unsupported() {
+        use ic_pkix::oid;
+        let composite = ic_sig::composite::Composite::ALL[0].oid();
+        let spki = |id: &[u8], key: &[u8]| {
+            let mut alg = Vec::new();
+            push_tlv(&mut alg, T_OID, id);
+            let mut bits = vec![0u8];
+            bits.extend_from_slice(key);
+            let mut body = Vec::new();
+            push_tlv(&mut body, T_SEQUENCE, &alg);
+            push_tlv(&mut body, 0x03, &bits);
+            let mut out = Vec::new();
+            push_tlv(&mut out, T_SEQUENCE, &body);
+            out
+        };
+        // SLH-DSA-SHA2-128s keys are 32 bytes (FIPS 205). An HSS/LMS key
+        // that IronCrypto accepts: L = 1, LMS_SHA256_M32_H5 (5),
+        // LMOTS_SHA256_N32_W8 (4), then I (16 bytes) and K (32 bytes)
+        // (RFC 8554 section 5.3). A composite ML-DSA-44 and Ed25519 key is
+        // 1312 + 32 bytes.
+        let mut hss = Vec::new();
+        for word in [1u32, 5, 4] {
+            hss.extend_from_slice(&word.to_be_bytes());
+        }
+        hss.extend_from_slice(&[7u8; 48]);
+        for (what, spki) in [
+            ("slh-dsa", spki(oid::SLH_DSA_SHA2_128S, &[0x5a; 32])),
+            ("hss-lms", spki(oid::HSS_LMS, &hss)),
+            ("composite", spki(composite, &[0x5a; 1312 + 32])),
+        ] {
+            let e = sign::public_key(&spki).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::UnsupportedCertificate, "{what}");
+        }
+        for id in [oid::SLH_DSA_SHA2_128S, oid::HSS_LMS, composite] {
+            let mut alg = Vec::new();
+            push_tlv(&mut alg, T_OID, id);
+            assert_eq!(
+                scheme_from_alg(&alg).unwrap_err().kind(),
+                ErrorKind::UnsupportedCertificate
+            );
+        }
+        for algorithm in [
+            SignatureScheme::HssLms,
+            SignatureScheme::SlhDsaSha2_128s,
+            SignatureScheme::SlhDsaShake_256f,
+            SignatureScheme::MlDsa44Ed25519Sha512,
+            SignatureScheme::MlDsa87Ed448Shake256,
+        ] {
+            assert!(
+                !sign::VERIFY_ALGORITHMS.contains(&algorithm),
+                "{algorithm:?}"
+            );
+        }
+    }
+
     #[test]
     fn rsa_issuers_sign_with_pss() {
         let mut r = rng();
