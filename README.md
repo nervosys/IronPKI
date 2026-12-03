@@ -65,14 +65,17 @@ FIPS 140-3 validated, and nothing here is approved by NSA.
 | ML-DSA-44, -65, -87 (FIPS 204, RFC 9881) | Keys and signatures: parsed, issued and verified. All three are in the default allowlist, `sign::VERIFY_ALGORITHMS`. |
 | Composite ML-DSA (draft-ietf-lamps-pq-composite-sigs) | Not supported. IronCrypto 0.4.0 verifies them, but IronPKI refuses such a key or signature algorithm as `unsupported-certificate`. |
 | SLH-DSA (FIPS 205, all twelve parameter sets) | Not supported in certificates, for the same reason. |
-| HSS/LMS (RFC 8554, SP 800-208) | Not supported in certificates, for the same reason. IronCrypto 0.4.0 reads an HSS/LMS key in an X.509 `SubjectPublicKeyInfo` (RFC 9708 is the profile it cites) and verifies a signature; IronPKI does not use either. |
+| HSS/LMS (RFC 8554, SP 800-208) | Not supported in certificates, for the same reason. IronCrypto 0.4.0 reads an HSS/LMS key in an X.509 `SubjectPublicKeyInfo` (RFC 9802 is the X.509 profile for HSS and XMSS; RFC 9708 is the CMS profile, and RFC 9802 points to it for the HSS identifier) and verifies a signature; IronPKI does not use either. |
 | XMSS | Not in IronCrypto 0.4.0. Verification is in progress for a later IronCrypto release. |
 | ML-KEM-1024 | A certificate with an ML-KEM-1024 key is recognised by its algorithm and passes `x509::check_cnsa2_keys`; its key is not read. |
 
 ### Gaps against CNSA 2.0
 
-- **Firmware and code signing.** CNSA 2.0 names LMS/HSS (and XMSS) for
-  firmware and code signing. IronPKI does not verify a firmware image or a
+- **Firmware and code signing.** CNSA 2.0 names LMS (HSS) and XMSS for
+  firmware and code signing, per NIST SP 800-208, in NSA's Cybersecurity
+  Advisory "Announcing the Commercial National Security Algorithm Suite 2.0"
+  (September 2022, U/OO/194427-22); the 2026-12-02 press release is not the
+  source of that. IronPKI does not verify a firmware image or a
   code signature, and does not validate an HSS/LMS certificate. A firmware
   verifier would call IronCrypto's `ic-lms` directly; IronPKI would be needed
   only where the signing key is certified in X.509, and it cannot do that
