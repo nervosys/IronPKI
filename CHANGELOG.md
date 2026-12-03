@@ -20,6 +20,8 @@
   composite certificates, and no firmware or code-signature verification.
   It cites NSA's 2026-12-02 press release. It does not claim validation of
   any kind.
+- `SECURITY.md` cites the 2026-11-30 lattice result and CIRG's assessment,
+  pinned.
 
 ## 0.5.0 (2026-11-10)
 

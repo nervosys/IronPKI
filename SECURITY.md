@@ -100,3 +100,35 @@ So that nothing is assumed:
 - SHA-1 and MD5 signatures are refused.
 - A TPM endorsement-key certificate is validated as a path. Binding it to a
   TPM's public area, and credential activation, are the caller's.
+
+## Research results and expert assessments
+
+NSA's press release of 2026-12-02 is cited in the
+[README](README.md#post-quantum-certificates-and-cnsa-20). This section is
+separate from it.
+
+**Lattice cryptanalysis, November 2026.** Anthropic's paper "Galactic
+quasi-polynomial quantum algorithms for integral and module lattices",
+formalized in Lean
+([anthropics/formal-math at commit 487d55985d80f85f6b749248c513ec43eae38336, `lattices/`](https://github.com/anthropics/formal-math/tree/487d55985d80f85f6b749248c513ec43eae38336/lattices)),
+gives quantum algorithms for random search Module-LWE that are
+quasi-polynomial in the ring degree when the module rank is polylogarithmic.
+The formalization proves its statements on ML-KEM-like schemes to hold from
+ring degree 2^29 for key recovery and 2^30 for message recovery, and on
+ML-DSA-like keys from 2^30 for recovery of s1; these are where the statements
+are proved to hold, not lower bounds. FIPS 203 and 204 fix the degree at 256,
+and the authors state that the algorithms are not practical for the parameter
+sets of ML-KEM and ML-DSA. The Cryptography Incident Review Group's
+["Initial Assessment of Anthropic's Findings on Lattice Cryptography"](https://cirg.org/statements/1/)
+(2026-11-30;
+[archived](https://web.archive.org/web/20261130231515/https://cirg.org/statements/1/))
+finds the attack far short of compromising the current NIST standards. It
+recommends continuing the transition, the highest security level each
+application can support and agile designs, and encourages hybrids that
+combine schemes based on different mathematical foundations. Neither source
+shows an attack that reaches any parameter set in use. IronPKI parses, issues
+and verifies ML-DSA-44, -65 and -87 certificates, CRLs and OCSP responses, and
+`sign::CNSA2_ALGORITHMS` holds a path to ML-DSA-87, the highest ML-DSA level;
+it refuses composite ML-DSA keys and signatures as unsupported
+(`REQ-CFG-011`), so it offers no hybrid certificate, and a deployment that
+wants both kinds keeps separate classical and post-quantum trust stores.
