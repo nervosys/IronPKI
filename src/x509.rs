@@ -1082,9 +1082,12 @@ impl<'a> Certificate<'a> {
         while !r.is_empty() {
             let oid = r.expect(T_OID)?;
             // anyExtendedKeyUsage stands for a TLS purpose, as it always
-            // has here. It does not stand for an endorsement key: a TPM
-            // vendor's CA names that purpose or none.
-            if oid == usage.eku_der() || (usage.leaf_signs() && oid == OID_ANY_EKU) {
+            // has here, and for S/MIME. It does not stand for an
+            // endorsement key, whose TPM vendor's CA names that purpose or
+            // none, nor for code signing (`REQ-X509-093`).
+            if oid == usage.eku_der()
+                || (usage.accepts_any_extended_key_usage() && oid == OID_ANY_EKU)
+            {
                 return Ok(());
             }
         }
@@ -7781,6 +7784,127 @@ mod chain_tests {
         assert_eq!(
             err(verify_both(&p.leaf, &[&p.int], &p.roots, &o)),
             ErrorKind::CertificateRevoked
+        );
+    }
+
+    /// REQ-X509-093: a path is validated for code signing and for S/MIME.
+    /// A code-signing leaf must name id-kp-codeSigning if it has an
+    /// extended key usage, anyExtendedKeyUsage does not stand for it, and
+    /// it must allow digitalSignature. An S/MIME leaf must name
+    /// id-kp-emailProtection or anyExtendedKeyUsage, and need not allow
+    /// digitalSignature. Each is refused for the other purposes, and an
+    /// intermediate's extended key usage binds the leaf below it.
+    #[test]
+    fn code_signing_and_email_protection_are_purposes_of_their_own() {
+        let mut r = rng();
+        let p = pki([KeyKind::EcdsaP384; 3]);
+        let with = |purpose| VerifyOptions::new(NOW, purpose, ALL, Limits::ONLINE);
+        let leaf_for = |usage: &'static [Purpose], r: &mut ic_drbg::Rng| {
+            let key = SigningKey::generate(KeyKind::EcdsaP384, r).unwrap();
+            let mut pp = params("signer", &[], false);
+            pp.usage = usage;
+            issue(&pp, key.spki(), &p.int, &p.int_key, r).unwrap()
+        };
+        let code = leaf_for(&[Purpose::CodeSigning], &mut r);
+        let mail = leaf_for(&[Purpose::EmailProtection], &mut r);
+        verify_both(&code, &[&p.int], &p.roots, &with(Purpose::CodeSigning)).unwrap();
+        verify_both(&mail, &[&p.int], &p.roots, &with(Purpose::EmailProtection)).unwrap();
+        for (leaf, wrong) in [
+            (&code, Purpose::TlsServer),
+            (&code, Purpose::EmailProtection),
+            (&mail, Purpose::CodeSigning),
+            (&mail, Purpose::TlsClient),
+            (&p.leaf, Purpose::CodeSigning),
+            (&p.leaf, Purpose::EmailProtection),
+        ] {
+            assert_eq!(
+                err(verify_both(leaf, &[&p.int], &p.roots, &with(wrong))),
+                ErrorKind::CertificateUsage,
+                "{wrong:?}"
+            );
+        }
+        // anyExtendedKeyUsage alone: S/MIME, and not code signing.
+        let mut any = Vec::new();
+        push_tlv(&mut any, T_OID, OID_ANY_EKU);
+        let mut list = Vec::new();
+        push_tlv(&mut list, T_SEQUENCE, &any);
+        let mut ext = Vec::new();
+        push_ext(&mut ext, OID_EXT_EKU, false, &list);
+        let mut any_params = params("any", &[], false);
+        any_params.usage = &[];
+        let int = Certificate::parse(&p.int).unwrap();
+        let any_key = SigningKey::generate(KeyKind::EcdsaP384, &mut r).unwrap();
+        let any_leaf = build(
+            &any_params,
+            any_key.spki(),
+            int.subject_der(),
+            &key_identifier(int.spki_der()).unwrap(),
+            &p.int_key,
+            &mut r,
+            &[ext],
+        )
+        .unwrap();
+        verify_both(
+            &any_leaf,
+            &[&p.int],
+            &p.roots,
+            &with(Purpose::EmailProtection),
+        )
+        .unwrap();
+        assert_eq!(
+            err(verify_both(
+                &any_leaf,
+                &[&p.int],
+                &p.roots,
+                &with(Purpose::CodeSigning)
+            )),
+            ErrorKind::CertificateUsage
+        );
+
+        // keyEncipherment only: an S/MIME encryption certificate passes, a
+        // code-signing certificate does not.
+        let ku = |cert: &[u8]| {
+            resign(
+                cert,
+                &p.int_key,
+                &[0x03, 0x02, 0x07, 0x80],
+                &[0x03, 0x02, 0x05, 0x20],
+            )
+        };
+        verify_both(
+            &ku(&mail),
+            &[&p.int],
+            &p.roots,
+            &with(Purpose::EmailProtection),
+        )
+        .unwrap();
+        assert_eq!(
+            err(verify_both(
+                &ku(&code),
+                &[&p.int],
+                &p.roots,
+                &with(Purpose::CodeSigning)
+            )),
+            ErrorKind::CertificateUsage
+        );
+
+        // An intermediate limited to TLS servers cannot vouch for code.
+        let tls_int_key = SigningKey::generate(KeyKind::EcdsaP384, &mut r).unwrap();
+        let mut tls_int = params("TLS Int", &[], true);
+        tls_int.usage = &[Purpose::TlsServer];
+        let tls_int = issue(&tls_int, tls_int_key.spki(), &p.root, &p.root_key, &mut r).unwrap();
+        let key = SigningKey::generate(KeyKind::EcdsaP384, &mut r).unwrap();
+        let mut pp = params("signer", &[], false);
+        pp.usage = &[Purpose::CodeSigning];
+        let below = issue(&pp, key.spki(), &tls_int, &tls_int_key, &mut r).unwrap();
+        assert_eq!(
+            err(verify_both(
+                &below,
+                &[&tls_int],
+                &p.roots,
+                &with(Purpose::CodeSigning)
+            )),
+            ErrorKind::CertificateUsage
         );
     }
 

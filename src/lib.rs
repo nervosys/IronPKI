@@ -15,7 +15,7 @@
 //! name matching, CRLs, OCSP responses and issuance. It verifies through
 //! IronCrypto's `ic-sig`, signs through any `ic_core::sig::Signer`, and has
 //! its own [`Error`]. It validates for a [`Purpose`]: a TLS server, a TLS
-//! client, or a TPM endorsement key.
+//! client, a TPM endorsement key, code signing or S/MIME.
 //!
 //! A caller supplies its trust anchors as [`TrustAnchor`]s and the work
 //! bounds no input may exceed as [`Limits`], and a report names the anchor
@@ -46,11 +46,30 @@ pub enum Purpose {
     TlsClient,
     /// A TPM endorsement-key certificate (`tcg-kp-EKCertificate`).
     TpmEndorsementKey,
+    /// A code-signing certificate (`id-kp-codeSigning`, RFC 5280 section
+    /// 4.2.1.12): software, firmware and update packages signed or re-signed
+    /// under it. The leaf signs, and anyExtendedKeyUsage does not stand for
+    /// it. `REQ-X509-093`.
+    CodeSigning,
+    /// An S/MIME certificate (`id-kp-emailProtection`, RFC 5280 section
+    /// 4.2.1.12; RFC 8550 section 4.4.4 accepts anyExtendedKeyUsage in its
+    /// place). Such a certificate may carry a signing key or a key
+    /// establishment key, so the leaf is not held to `digitalSignature`
+    /// and a key of a kind no signature is verified with is not read; which
+    /// key usage a message needs is the caller's check (RFC 8550 section
+    /// 4.4.2). `REQ-X509-093`.
+    EmailProtection,
 }
 
 impl Purpose {
     /// Every purpose, for callers that enumerate them.
-    pub const ALL: &'static [Self] = &[Self::TlsServer, Self::TlsClient, Self::TpmEndorsementKey];
+    pub const ALL: &'static [Self] = &[
+        Self::TlsServer,
+        Self::TlsClient,
+        Self::TpmEndorsementKey,
+        Self::CodeSigning,
+        Self::EmailProtection,
+    ];
 
     /// Stable identifier used in every serialized form.
     pub const fn id(self) -> &'static str {
@@ -58,6 +77,8 @@ impl Purpose {
             Self::TlsServer => "tls-server",
             Self::TlsClient => "tls-client",
             Self::TpmEndorsementKey => "tpm-endorsement-key",
+            Self::CodeSigning => "code-signing",
+            Self::EmailProtection => "email-protection",
         }
     }
 
@@ -72,18 +93,36 @@ impl Purpose {
             Self::TlsServer => &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01],
             Self::TlsClient => &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02],
             Self::TpmEndorsementKey => &[0x67, 0x81, 0x05, 0x08, 0x01],
+            Self::CodeSigning => &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x03],
+            Self::EmailProtection => &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x04],
         }
     }
 
     /// Whether the leaf's key signs for this purpose. A TLS peer proves
-    /// possession of its key by signing the handshake, so its certificate
-    /// must allow `digitalSignature` and its key must be one this crate
-    /// verifies with. A TPM endorsement key decrypts; it signs nothing, and
-    /// its key may be of a kind no signature is ever checked with.
+    /// possession of its key by signing the handshake, and a code-signing
+    /// key signs what it vouches for, so their certificates must allow
+    /// `digitalSignature` and their keys must be ones this crate verifies
+    /// with. A TPM endorsement key decrypts; it signs nothing, and its key
+    /// may be of a kind no signature is ever checked with. An S/MIME
+    /// certificate may hold either kind of key, so it is not held to
+    /// signing here.
     pub const fn leaf_signs(self) -> bool {
         match self {
-            Self::TlsServer | Self::TlsClient => true,
-            Self::TpmEndorsementKey => false,
+            Self::TlsServer | Self::TlsClient | Self::CodeSigning => true,
+            Self::TpmEndorsementKey | Self::EmailProtection => false,
+        }
+    }
+
+    /// Whether anyExtendedKeyUsage in a certificate's extended key usage
+    /// stands for this purpose. It does for the TLS purposes, as it always
+    /// has here, and for S/MIME (RFC 8550 section 4.4.4). It does not for an
+    /// endorsement key, whose TPM vendor's CA names that purpose or none,
+    /// nor for code signing, so that a certificate meant for anything is
+    /// not taken as one that may sign software.
+    pub const fn accepts_any_extended_key_usage(self) -> bool {
+        match self {
+            Self::TlsServer | Self::TlsClient | Self::EmailProtection => true,
+            Self::TpmEndorsementKey | Self::CodeSigning => false,
         }
     }
 
@@ -94,6 +133,8 @@ impl Purpose {
             Self::TlsServer => "1.3.6.1.5.5.7.3.1",
             Self::TlsClient => "1.3.6.1.5.5.7.3.2",
             Self::TpmEndorsementKey => "2.23.133.8.1",
+            Self::CodeSigning => "1.3.6.1.5.5.7.3.3",
+            Self::EmailProtection => "1.3.6.1.5.5.7.3.4",
         }
     }
 }
@@ -200,12 +241,41 @@ mod tests {
         for purpose in Purpose::ALL {
             assert_eq!(Purpose::from_id(purpose.id()), Some(*purpose));
         }
-        assert_eq!(Purpose::from_id("code-signing"), None);
+        assert_eq!(Purpose::from_id("document-signing"), None);
         assert_eq!(
             Purpose::TpmEndorsementKey.extended_key_usage(),
             "2.23.133.8.1"
         );
         assert_eq!(Purpose::TlsServer.extended_key_usage(), "1.3.6.1.5.5.7.3.1");
+        // RFC 5280 section 4.2.1.12: id-kp is 1.3.6.1.5.5.7.3; codeSigning
+        // is { id-kp 3 } and emailProtection { id-kp 4 }.
+        assert_eq!(Purpose::from_id("code-signing"), Some(Purpose::CodeSigning));
+        assert_eq!(
+            Purpose::CodeSigning.extended_key_usage(),
+            "1.3.6.1.5.5.7.3.3"
+        );
+        assert_eq!(
+            Purpose::EmailProtection.extended_key_usage(),
+            "1.3.6.1.5.5.7.3.4"
+        );
+        // The DER content bytes encode the dotted form: 1.3 is 0x2b, and
+        // every arc after it is below 128.
+        for purpose in Purpose::ALL {
+            let dotted = purpose.extended_key_usage();
+            let mut arcs = dotted.split('.').map(|a| a.parse::<u32>().unwrap());
+            let (a, b) = (arcs.next().unwrap(), arcs.next().unwrap());
+            let mut der = alloc::vec![(a * 40 + b) as u8];
+            for arc in arcs {
+                let mut chunk = alloc::vec![(arc & 0x7f) as u8];
+                let mut rest = arc >> 7;
+                while rest > 0 {
+                    chunk.insert(0, 0x80 | (rest & 0x7f) as u8);
+                    rest >>= 7;
+                }
+                der.extend(chunk);
+            }
+            assert_eq!(purpose.eku_der(), der.as_slice(), "{dotted}");
+        }
     }
 
     #[test]
