@@ -975,14 +975,14 @@ mod tests {
         build_response(&f.leaf, &f.ca, &f.ca_key, status, this, next, &mut rng).unwrap()
     }
 
-    /// REQ-CFG-010: an OCSP response signed by an ML-DSA-87 CA is accepted
-    /// under the CNSA 2.0 allowlist, and one signed by an ML-DSA-65 CA is
-    /// refused as a policy violation under it.
+    /// REQ-CFG-010: an OCSP response signed by a P-384 CA is accepted under
+    /// the CNSA policy's allowlist, and one signed by an ML-DSA-87 CA,
+    /// lattice-alone, is refused as a policy violation under it.
     #[test]
-    fn ocsp_under_the_cnsa2_allowlist_takes_ml_dsa_87_and_refuses_ml_dsa_65() {
+    fn ocsp_under_the_cnsa_allowlist_takes_p384_and_refuses_ml_dsa_87_alone() {
         let mut rng = ic_drbg::Rng::from_os().unwrap();
         let now = 1_800_000_000;
-        for (kind, accepted) in [(KeyKind::MlDsa87, true), (KeyKind::MlDsa65, false)] {
+        for (kind, accepted) in [(KeyKind::EcdsaP384, true), (KeyKind::MlDsa87, false)] {
             let ca_key = SigningKey::generate(kind, &mut rng).unwrap();
             let ca_params = |cn, ca: bool| CertificateParams {
                 subject_cn: cn,
@@ -996,7 +996,7 @@ mod tests {
                 usage: if ca { &[] } else { &[Purpose::TlsServer] },
                 serial: [5; 16],
             };
-            let ca = x509::self_signed(&ca_params("PQ CA", true), &ca_key, &mut rng).unwrap();
+            let ca = x509::self_signed(&ca_params("CA", true), &ca_key, &mut rng).unwrap();
             let leaf_key = SigningKey::generate(kind, &mut rng).unwrap();
             let leaf = x509::issue(
                 &ca_params("leaf", false),

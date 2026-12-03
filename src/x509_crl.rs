@@ -2680,16 +2680,16 @@ AAAA
         assert!(!check_under(&good, &[]).unwrap());
     }
 
-    /// REQ-CFG-010: under the CNSA 2.0 allowlist a CRL signed by an
-    /// ML-DSA-87 CA shows a certificate good and its listing revokes, and a
-    /// CRL signed by an ML-DSA-65 CA is refused: it does neither. Under the
-    /// default allowlist the ML-DSA-65 CRL counts, so the refusal is the
-    /// CNSA 2.0 list's doing.
+    /// REQ-CFG-010: under the CNSA policy's allowlist a CRL signed by a
+    /// P-384 CA shows a certificate good and its listing revokes, and a CRL
+    /// signed by an ML-DSA-87 CA, lattice-alone, is refused: it does
+    /// neither. Under the default allowlist the ML-DSA-87 CRL counts, so the
+    /// refusal is the CNSA list's doing.
     #[test]
-    fn crls_under_the_cnsa2_allowlist_take_ml_dsa_87_and_refuse_ml_dsa_65() {
+    fn crls_under_the_cnsa_allowlist_take_p384_and_refuse_ml_dsa_87_alone() {
         let mut rng = ic_drbg::Rng::from_os().unwrap();
         let now = 1_800_000_000;
-        for (kind, accepted) in [(KeyKind::MlDsa87, true), (KeyKind::MlDsa65, false)] {
+        for (kind, accepted) in [(KeyKind::EcdsaP384, true), (KeyKind::MlDsa87, false)] {
             let ca_key = SigningKey::generate(kind, &mut rng).unwrap();
             let ca_params = |cn, ca: bool| CertificateParams {
                 subject_cn: cn,
@@ -2703,7 +2703,7 @@ AAAA
                 usage: if ca { &[] } else { &[Purpose::TlsServer] },
                 serial: [5; 16],
             };
-            let ca = x509::self_signed(&ca_params("PQ CA", true), &ca_key, &mut rng).unwrap();
+            let ca = x509::self_signed(&ca_params("CA", true), &ca_key, &mut rng).unwrap();
             let leaf_key = SigningKey::generate(kind, &mut rng).unwrap();
             let leaf = x509::issue(
                 &ca_params("leaf", false),
@@ -2734,16 +2734,16 @@ AAAA
                     allowed,
                 )
             };
-            let cnsa2 = crate::sign::CNSA2_ALGORITHMS;
+            let cnsa = crate::sign::CNSA2_ALGORITHMS;
             if accepted {
-                assert!(check_under(&good, cnsa2).unwrap());
+                assert!(check_under(&good, cnsa).unwrap());
                 assert_eq!(
-                    check_under(&listing, cnsa2).unwrap_err().kind(),
+                    check_under(&listing, cnsa).unwrap_err().kind(),
                     ErrorKind::CertificateRevoked
                 );
             } else {
-                assert!(!check_under(&good, cnsa2).unwrap());
-                assert!(!check_under(&listing, cnsa2).unwrap());
+                assert!(!check_under(&good, cnsa).unwrap());
+                assert!(!check_under(&listing, cnsa).unwrap());
                 assert!(check_under(&good, crate::sign::VERIFY_SCHEMES).unwrap());
                 assert_eq!(
                     check_under(&listing, crate::sign::VERIFY_SCHEMES)

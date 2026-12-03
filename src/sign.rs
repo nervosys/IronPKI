@@ -47,14 +47,26 @@ pub const VERIFY_ALGORITHMS: &[SignatureAlgorithm] = &[
     SignatureAlgorithm::MlDsa44,
 ];
 
-/// The signature schemes the CNSA 2.0 certificate profile allows on a path:
-/// ML-DSA-87 alone (draft-jenkins-cnsa2-pkix-profile-05 section 4). Pass it as
-/// `VerifyOptions::allowed_schemes` and every certificate link, CRL and OCSP
-/// response is held to ML-DSA-87; ML-DSA-44, ML-DSA-65 and every classical
-/// scheme are refused. It limits signatures only. The keys in certificates
-/// are held to the suite by `x509::check_cnsa2_keys`, which a CNSA 2.0
-/// deployment needs as well (`REQ-CFG-010`).
-pub const CNSA2_ALGORITHMS: &[SignatureAlgorithm] = &[SignatureAlgorithm::MlDsa87];
+/// The signature schemes IronPKI's CNSA policy allows on a path, its CRLs
+/// and its OCSP responses (`REQ-CFG-010`). The policy is hybrid with P-384
+/// and never lattice-alone (owner decision D1, 2026-12-03; IronCrypto's rule
+/// `no-lattice-alone`): ECDSA P-384 with SHA-384, from CNSA 1.0 (NSA CSA
+/// PP-26-4956, Table II, which the advisory's action 6 names as an
+/// interim). The composite MLDSA87-ECDSA-P384-SHA512
+/// (draft-ietf-lamps-pq-composite-sigs) joins it when IronCrypto provides
+/// it; ML-DSA-87 alone never does.
+///
+/// [`crate::x509::verify_cnsa_chain`] applies it with the matching key rule,
+/// [`crate::x509::check_cnsa_keys`], and checks the anchor;
+/// [`crate::x509::verify_cnsa_dual`] requires an ML-DSA-87 chain beside it,
+/// the interim hybrid. As `VerifyOptions::allowed_schemes` on its own it
+/// limits signatures only, not the keys in certificates.
+pub const CNSA2_ALGORITHMS: &[SignatureAlgorithm] = &[SignatureAlgorithm::EcdsaP384Sha384];
+
+/// The schemes allowed on the post-quantum chain of a dual pair
+/// ([`crate::x509::verify_cnsa_dual`]): ML-DSA-87. Never a policy on its
+/// own, so not public. `REQ-CFG-013`.
+pub(crate) const CNSA2_PQ_CHAIN_ALGORITHMS: &[SignatureAlgorithm] = &[SignatureAlgorithm::MlDsa87];
 
 #[cfg(test)]
 pub(crate) const VERIFY_SCHEMES: &[SignatureAlgorithm] = VERIFY_ALGORITHMS;

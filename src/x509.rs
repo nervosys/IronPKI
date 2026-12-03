@@ -1956,11 +1956,15 @@ pub fn check_cnsa1_keys<'a>(certs: impl Iterator<Item = &'a [u8]>) -> Result<()>
 
 /// `REQ-CFG-009`: draft-jenkins-cnsa2-pkix-profile-05 section 4 has every
 /// CNSA Suite certificate carry an ML-DSA-87 key or an ML-KEM-1024 key.
-/// Checks each certificate a peer presented under the CNSA 2.0 profile,
-/// whether a path uses it or not: any other key is `policy-violation`. An
-/// ML-KEM-1024 key is recognised by its algorithm and not read. A
-/// certificate that does not parse was ignored by path validation and is
-/// ignored here.
+/// Checks each certificate a peer presented under that profile, whether a
+/// path uses it or not: any other key is `policy-violation`. An ML-KEM-1024
+/// key is recognised by its algorithm and not read. A certificate that does
+/// not parse was ignored by path validation and is ignored here.
+///
+/// This is the draft's key rule and nothing more. It admits lattice keys
+/// alone, so it is **not** this crate's CNSA policy, which is hybrid with
+/// P-384: use [`verify_cnsa_chain`] or [`verify_cnsa_dual`], whose key rule
+/// is [`check_cnsa_keys`].
 pub fn check_cnsa2_keys<'a>(certs: impl Iterator<Item = &'a [u8]>) -> Result<()> {
     for der in certs {
         let Ok(cert) = Certificate::parse(der) else {
@@ -1978,6 +1982,184 @@ pub fn check_cnsa2_keys<'a>(certs: impl Iterator<Item = &'a [u8]>) -> Result<()>
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The CNSA policy: hybrid with P-384, never lattice-alone
+// ---------------------------------------------------------------------------
+
+/// Whether a key may stand in a certificate under the CNSA policy: P-384.
+/// The composite ML-DSA-87 with ECDSA P-384 joins it when IronCrypto
+/// provides one. `REQ-CFG-012`.
+fn is_cnsa_key(key: &PublicKey<'_>) -> bool {
+    matches!(key, PublicKey::EcP384(_))
+}
+
+/// `REQ-CFG-012`: holds the key of every certificate it is given to the
+/// CNSA policy, whether a path uses the certificate or not: an ECDSA P-384
+/// key, from CNSA 1.0 (NSA CSA PP-26-4956, Table II), the classical half
+/// of the policy's hybrid. Any other key, ML-DSA-87 alone included, or one
+/// that cannot be read, is `policy-violation`. A certificate that does not
+/// parse was ignored by path validation and is ignored here.
+///
+/// The composite MLDSA87-ECDSA-P384-SHA512 (draft-ietf-lamps-pq-composite-sigs)
+/// is the policy's post-quantum key once IronCrypto provides it; until then
+/// a post-quantum signature is a second, ML-DSA-87 chain, required with the
+/// first by [`verify_cnsa_dual`].
+pub fn check_cnsa_keys<'a>(certs: impl Iterator<Item = &'a [u8]>) -> Result<()> {
+    for der in certs {
+        let Ok(cert) = Certificate::parse(der) else {
+            continue;
+        };
+        match cert.subject_public_key() {
+            Ok(key) if is_cnsa_key(&key) => {}
+            _ => {
+                return Err(Error::new(
+                    ErrorKind::PolicyViolation,
+                    "the CNSA policy allows P-384 keys only",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The key rule for the post-quantum chain of a dual pair: ML-DSA-87.
+/// Never a policy on its own. `REQ-CFG-013`.
+fn check_cnsa_pq_chain_keys<'a>(certs: impl Iterator<Item = &'a [u8]>) -> Result<()> {
+    for der in certs {
+        let Ok(cert) = Certificate::parse(der) else {
+            continue;
+        };
+        if !matches!(cert.subject_public_key(), Ok(PublicKey::MlDsa87(_))) {
+            return Err(Error::new(
+                ErrorKind::PolicyViolation,
+                "the post-quantum chain allows ML-DSA-87 keys only",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `REQ-CFG-012`: validate a path under the CNSA policy. Every certificate
+/// presented must carry a P-384 key ([`check_cnsa_keys`]), every link, CRL
+/// and OCSP response must be signed with a scheme in
+/// [`sign::CNSA2_ALGORITHMS`] (ECDSA P-384 with SHA-384), and the anchor the
+/// path ends at must hold a P-384 key. `opts.allowed_schemes` is replaced
+/// by that list, whatever the caller put there; every other option is the
+/// caller's. Name matching is separate: call [`verify_name`] as well.
+///
+/// The policy is hybrid with P-384 and never lattice-alone: an ML-DSA-87
+/// chain is refused here. Until IronCrypto provides the composite
+/// MLDSA87-ECDSA-P384-SHA512, a deployment that needs a post-quantum
+/// signature as well requires a second chain with [`verify_cnsa_dual`].
+pub fn verify_cnsa_chain(
+    end_entity: &[u8],
+    intermediates: &[&[u8]],
+    roots: &RootStore,
+    opts: &VerifyOptions<'_>,
+) -> Result<ChainReport> {
+    check_cnsa_keys(core::iter::once(end_entity).chain(intermediates.iter().copied()))?;
+    let mut cnsa = *opts;
+    cnsa.allowed_schemes = sign::CNSA2_ALGORITHMS;
+    let report = verify_chain(end_entity, intermediates, roots, &cnsa)?;
+    match sign::public_key(&report.anchor_spki) {
+        Ok(key) if is_cnsa_key(&key) => Ok(report),
+        _ => Err(Error::new(
+            ErrorKind::PolicyViolation,
+            "the CNSA policy allows P-384 trust anchors only",
+        )),
+    }
+}
+
+/// One certificate path for [`verify_cnsa_dual`]: a leaf, the
+/// intermediates offered for it, and the anchors it may end at.
+#[derive(Debug, Clone, Copy)]
+pub struct CnsaChain<'a> {
+    /// The end-entity certificate, DER.
+    pub end_entity: &'a [u8],
+    /// Intermediate candidates, in any order.
+    pub intermediates: &'a [&'a [u8]],
+    /// The trust anchors this path may end at.
+    pub roots: &'a RootStore,
+}
+
+/// What [`verify_cnsa_dual`] established: both paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DualChainReport {
+    /// The classical path, under [`verify_cnsa_chain`].
+    pub classical: ChainReport,
+    /// The ML-DSA-87 path.
+    pub post_quantum: ChainReport,
+}
+
+/// The alternative names of a certificate as (tag, value) pairs, sorted,
+/// so that two certificates can be compared for the subject they name.
+fn san_entries<'a>(cert: &Certificate<'a>) -> Result<Vec<(u8, &'a [u8])>> {
+    let mut out = Vec::new();
+    for_each_san(cert.ext.san, |tag, value| out.push((tag, value)))?;
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// `REQ-CFG-013`: the interim hybrid. Require two paths for one subject,
+/// both valid at `opts.now` for `opts.usage`: a classical path under
+/// [`verify_cnsa_chain`], and a post-quantum path whose certificates all
+/// carry ML-DSA-87 keys, whose links, CRLs and OCSP responses are all signed
+/// with ML-DSA-87, and whose anchor holds an ML-DSA-87 key. The two leaves
+/// must name the same subject: the same subject `Name`, byte for byte, and
+/// the same alternative names, in any order. Either path failing fails the
+/// whole; a refusal is the first path's error if it fails, else the
+/// second's.
+///
+/// This holds a subject to ECDSA P-384 AND ML-DSA-87, as owner decision D1
+/// (2026-12-03) requires of signatures where no composite is available. It
+/// is the option to use instead of [`verify_cnsa_chain`] when both are
+/// required. Keep the two cohorts' anchors in separate stores.
+pub fn verify_cnsa_dual(
+    classical: &CnsaChain<'_>,
+    post_quantum: &CnsaChain<'_>,
+    opts: &VerifyOptions<'_>,
+) -> Result<DualChainReport> {
+    let classical_report = verify_cnsa_chain(
+        classical.end_entity,
+        classical.intermediates,
+        classical.roots,
+        opts,
+    )?;
+    check_cnsa_pq_chain_keys(
+        core::iter::once(post_quantum.end_entity).chain(post_quantum.intermediates.iter().copied()),
+    )?;
+    let mut pq = *opts;
+    pq.allowed_schemes = sign::CNSA2_PQ_CHAIN_ALGORITHMS;
+    let pq_report = verify_chain(
+        post_quantum.end_entity,
+        post_quantum.intermediates,
+        post_quantum.roots,
+        &pq,
+    )?;
+    if !matches!(
+        sign::public_key(&pq_report.anchor_spki),
+        Ok(PublicKey::MlDsa87(_))
+    ) {
+        return Err(Error::new(
+            ErrorKind::PolicyViolation,
+            "the post-quantum chain allows ML-DSA-87 trust anchors only",
+        ));
+    }
+    let a = Certificate::parse(classical.end_entity)?;
+    let b = Certificate::parse(post_quantum.end_entity)?;
+    if a.subject != b.subject || san_entries(&a)? != san_entries(&b)? {
+        return Err(Error::new(
+            ErrorKind::PolicyViolation,
+            "the two chains certify different subjects",
+        ));
+    }
+    Ok(DualChainReport {
+        classical: classical_report,
+        post_quantum: pq_report,
+    })
 }
 
 /// `REQ-CFG-008`: the rule for one key; a key that is not RSA passes.
@@ -7687,79 +7869,89 @@ mod chain_tests {
         assert_eq!(report.min_classical_bits, 128);
     }
 
-    /// REQ-CFG-010: `CNSA2_ALGORITHMS` as the allowlist admits paths and CRLs
-    /// signed with ML-DSA-87, and refuses ML-DSA-44 and ML-DSA-65 on any link.
-    /// The allowlist does not read the keys inside certificates;
-    /// `check_cnsa2_keys` does.
+    fn cnsa_opts() -> VerifyOptions<'static> {
+        VerifyOptions::new(NOW, Purpose::TlsServer, ALL, Limits::ONLINE)
+    }
+
+    /// REQ-CFG-010, REQ-CFG-012: the CNSA policy admits P-384 paths, signed
+    /// with ECDSA P-384 and SHA-384 on every link, with their CRLs, and
+    /// refuses an ML-DSA-87 path: hybrid with P-384, never lattice-alone.
+    /// `verify_cnsa_chain` replaces whatever allowlist the caller passed.
     #[test]
-    fn cnsa2_allowlist_admits_ml_dsa_87_paths_and_refuses_smaller_parameter_sets() {
-        let cnsa2 = || {
-            VerifyOptions::new(
-                NOW,
-                Purpose::TlsServer,
-                sign::CNSA2_ALGORITHMS,
-                Limits::ONLINE,
-            )
-        };
-        let k87 = KeyKind::MlDsa87;
-        let p = pki([k87, k87, k87]);
-        let report = verify_both(&p.leaf, &[&p.int], &p.roots, &cnsa2()).unwrap();
-        assert_eq!(report.leaf_key, k87.id());
+    fn cnsa_policy_admits_p384_paths_and_refuses_ml_dsa_87_alone() {
+        let p384 = KeyKind::EcdsaP384;
+        let p = pki([p384, p384, p384]);
+        // The caller's allowlist is the permissive default; the policy's
+        // list replaces it.
+        let report = verify_cnsa_chain(&p.leaf, &[&p.int], &p.roots, &cnsa_opts()).unwrap();
+        assert_eq!(report.leaf_key, p384.id());
         assert_eq!(
             report.schemes,
-            [SignatureScheme::MlDsa87, SignatureScheme::MlDsa87]
+            [
+                SignatureScheme::EcdsaP384Sha384,
+                SignatureScheme::EcdsaP384Sha384
+            ]
         );
-        check_cnsa2_keys([p.leaf.as_slice(), &p.int, &p.root].into_iter()).unwrap();
+        check_cnsa_keys([p.leaf.as_slice(), &p.int, &p.root].into_iter()).unwrap();
+        // The bare list holds the links too, in both validators.
+        let listed = VerifyOptions::new(
+            NOW,
+            Purpose::TlsServer,
+            sign::CNSA2_ALGORITHMS,
+            Limits::ONLINE,
+        );
+        verify_both(&p.leaf, &[&p.int], &p.roots, &listed).unwrap();
 
-        // An ML-DSA-87 end-entity certificate issued directly by the CA.
+        // ML-DSA-87 alone is refused, whichever link or key it is.
+        let k87 = KeyKind::MlDsa87;
+        for kinds in [
+            [k87, k87, k87],
+            [p384, p384, k87],
+            [p384, k87, p384],
+            [k87, p384, p384],
+        ] {
+            let q = pki(kinds);
+            assert_eq!(
+                err(verify_cnsa_chain(
+                    &q.leaf,
+                    &[&q.int],
+                    &q.roots,
+                    &cnsa_opts()
+                )),
+                ErrorKind::PolicyViolation,
+                "{kinds:?}"
+            );
+            // Each is fine under the default allowlist, so the refusal is
+            // the policy's doing.
+            verify_both(&q.leaf, &[&q.int], &q.roots, &opts()).unwrap();
+        }
+        let q = pki([k87, k87, k87]);
+        assert!(verify_both(&q.leaf, &[&q.int], &q.roots, &listed).is_err());
+
+        // A P-384 chain under a trust anchor of another kind: the leaf and
+        // intermediate pass the key rule, and the link to the anchor is
+        // refused by the list.
+        let q = pki([KeyKind::EcdsaP521, p384, p384]);
+        assert!(verify_cnsa_chain(&q.leaf, &[&q.int], &q.roots, &cnsa_opts()).is_err());
+
+        // A pinned leaf has no link; its key is still held to P-384.
         let mut r = rng();
-        let leaf_key = SigningKey::generate(k87, &mut r).unwrap();
-        let direct = issue(
-            &params("direct", &["leaf.example.com"], false),
-            leaf_key.spki(),
-            &p.root,
-            &p.root_key,
+        let pin_key = SigningKey::generate(KeyKind::EcdsaP256, &mut r).unwrap();
+        let pinned = self_signed(
+            &params("pin", &["leaf.example.com"], false),
+            &pin_key,
             &mut r,
         )
         .unwrap();
-        let report = verify_both(&direct, &[], &p.roots, &cnsa2()).unwrap();
-        assert_eq!(report.schemes, [SignatureScheme::MlDsa87]);
-
-        // A smaller parameter set on a signing link is refused, whichever
-        // link it is. A smaller leaf key signs nothing, so the allowlist
-        // does not see it; only the key rule does.
-        for small in [KeyKind::MlDsa44, KeyKind::MlDsa65] {
-            for kinds in [[small, small, small], [k87, small, k87], [small, k87, k87]] {
-                let q = pki(kinds);
-                let result = verify_both(&q.leaf, &[&q.int], &q.roots, &cnsa2());
-                assert!(result.is_err(), "{kinds:?}");
-            }
-            let q = pki([k87, k87, small]);
-            verify_both(&q.leaf, &[&q.int], &q.roots, &cnsa2()).unwrap();
-            assert_eq!(
-                check_cnsa2_keys([q.leaf.as_slice()].into_iter())
-                    .unwrap_err()
-                    .kind(),
-                ErrorKind::PolicyViolation
-            );
-        }
-        // Each of those chains is fine under the default allowlist, so the
-        // refusal above is the CNSA 2.0 list's doing.
-        let q = pki([KeyKind::MlDsa44, KeyKind::MlDsa44, KeyKind::MlDsa44]);
-        verify_both(&q.leaf, &[&q.int], &q.roots, &opts()).unwrap();
-
-        // An ML-DSA-87 CA can sign a classical leaf key, and the allowlist
-        // lets it through; the key rule does not.
-        let q = pki([k87, k87, KeyKind::EcdsaP384]);
-        verify_both(&q.leaf, &[&q.int], &q.roots, &cnsa2()).unwrap();
+        let mut pins = RootStore::new();
+        pins.add_der(&pinned).unwrap();
+        verify_both(&pinned, &[], &pins, &opts()).unwrap();
         assert_eq!(
-            check_cnsa2_keys([q.leaf.as_slice()].into_iter())
-                .unwrap_err()
-                .kind(),
+            err(verify_cnsa_chain(&pinned, &[], &pins, &cnsa_opts())),
             ErrorKind::PolicyViolation
         );
 
-        // CRLs signed by ML-DSA-87 CAs satisfy a required-CRL policy, and a
+        // CRLs signed by P-384 CAs satisfy a required-CRL policy, and a
         // listing revokes.
         let serial = Certificate::parse(&p.leaf).unwrap().serial().to_vec();
         let crl_for = |ca: &[u8], key: &SigningKey, revoked: &[(&[u8], u64)]| {
@@ -7768,10 +7960,10 @@ mod chain_tests {
         let mut store = crl::CrlStore::new();
         store.add_der(&crl_for(&p.root, &p.root_key, &[])).unwrap();
         store.add_der(&crl_for(&p.int, &p.int_key, &[])).unwrap();
-        let mut o = cnsa2();
+        let mut o = cnsa_opts();
         o.crls = Some(&store);
         o.require_crl = true;
-        let report = verify_both(&p.leaf, &[&p.int], &p.roots, &o).unwrap();
+        let report = verify_cnsa_chain(&p.leaf, &[&p.int], &p.roots, &o).unwrap();
         assert!(report.crl_checked);
         let mut revoking = crl::CrlStore::new();
         revoking
@@ -7782,9 +7974,142 @@ mod chain_tests {
             .unwrap();
         o.crls = Some(&revoking);
         assert_eq!(
-            err(verify_both(&p.leaf, &[&p.int], &p.roots, &o)),
+            err(verify_cnsa_chain(&p.leaf, &[&p.int], &p.roots, &o)),
             ErrorKind::CertificateRevoked
         );
+    }
+
+    /// REQ-CFG-013: the interim hybrid. `verify_cnsa_dual` accepts a
+    /// subject only with both a P-384 path and an ML-DSA-87 path, for the
+    /// same subject, each under its own rules; either failing fails it.
+    #[test]
+    fn cnsa_dual_chains_require_both_paths_for_one_subject() {
+        let (p384, k87) = (KeyKind::EcdsaP384, KeyKind::MlDsa87);
+        let classical = pki([p384, p384, p384]);
+        let pq = pki([k87, k87, k87]);
+        let (c_ints, q_ints) = ([classical.int.as_slice()], [pq.int.as_slice()]);
+        let cch = CnsaChain {
+            end_entity: &classical.leaf,
+            intermediates: &c_ints,
+            roots: &classical.roots,
+        };
+        let qch = CnsaChain {
+            end_entity: &pq.leaf,
+            intermediates: &q_ints,
+            roots: &pq.roots,
+        };
+        // pki() gives every leaf the same subject and names.
+        let report = verify_cnsa_dual(&cch, &qch, &cnsa_opts()).unwrap();
+        assert_eq!(report.classical.leaf_key, p384.id());
+        assert_eq!(report.post_quantum.leaf_key, k87.id());
+        assert_eq!(
+            report.post_quantum.schemes,
+            [SignatureScheme::MlDsa87, SignatureScheme::MlDsa87]
+        );
+
+        // Two classical paths, or two post-quantum ones, are not a pair,
+        // nor is a pair given in the wrong order.
+        for (a, b) in [(cch, cch), (qch, qch), (qch, cch)] {
+            assert_eq!(
+                verify_cnsa_dual(&a, &b, &cnsa_opts()).unwrap_err().kind(),
+                ErrorKind::PolicyViolation
+            );
+        }
+        // The post-quantum path is held to ML-DSA-87 throughout.
+        for kinds in [
+            [k87, k87, KeyKind::MlDsa65],
+            [k87, KeyKind::MlDsa65, k87],
+            [KeyKind::MlDsa65, k87, k87],
+            [p384, k87, k87],
+        ] {
+            let q = pki(kinds);
+            let ints = [q.int.as_slice()];
+            let qq = CnsaChain {
+                end_entity: &q.leaf,
+                intermediates: &ints,
+                roots: &q.roots,
+            };
+            assert!(
+                verify_cnsa_dual(&cch, &qq, &cnsa_opts()).is_err(),
+                "{kinds:?}"
+            );
+        }
+        // A broken half fails the whole: an expired post-quantum path, or a
+        // post-quantum leaf no anchor in its store vouches for.
+        let mut late = cnsa_opts();
+        late.now = NOW + 400 * DAY;
+        assert_eq!(
+            verify_cnsa_dual(&cch, &qch, &late).unwrap_err().kind(),
+            ErrorKind::CertificateExpired
+        );
+        let stray = CnsaChain {
+            roots: &classical.roots,
+            ..qch
+        };
+        assert!(verify_cnsa_dual(&cch, &stray, &cnsa_opts()).is_err());
+
+        // Another subject on the post-quantum leaf: refused, by name or by
+        // alternative name.
+        let mut r = rng();
+        for (cn, dns) in [("other", "leaf.example.com"), ("leaf", "other.example.com")] {
+            let key = SigningKey::generate(k87, &mut r).unwrap();
+            let names = [dns];
+            let other = issue(
+                &params(cn, &names, false),
+                key.spki(),
+                &pq.int,
+                &pq.int_key,
+                &mut r,
+            )
+            .unwrap();
+            let pair = CnsaChain {
+                end_entity: &other,
+                ..qch
+            };
+            verify_both(&other, &[&pq.int], &pq.roots, &opts()).unwrap();
+            let e = verify_cnsa_dual(&cch, &pair, &cnsa_opts()).unwrap_err();
+            assert_eq!(
+                (e.kind(), e.context()),
+                (
+                    ErrorKind::PolicyViolation,
+                    "the two chains certify different subjects"
+                ),
+                "{cn} {dns}"
+            );
+        }
+        // The same names in another order are the same subject.
+        let names_ab = ["a.example.com", "b.example.com"];
+        let names_ba = ["b.example.com", "a.example.com"];
+        let ck = SigningKey::generate(p384, &mut r).unwrap();
+        let qk = SigningKey::generate(k87, &mut r).unwrap();
+        let c_leaf = issue(
+            &params("ab", &names_ab, false),
+            ck.spki(),
+            &classical.int,
+            &classical.int_key,
+            &mut r,
+        )
+        .unwrap();
+        let q_leaf = issue(
+            &params("ab", &names_ba, false),
+            qk.spki(),
+            &pq.int,
+            &pq.int_key,
+            &mut r,
+        )
+        .unwrap();
+        verify_cnsa_dual(
+            &CnsaChain {
+                end_entity: &c_leaf,
+                ..cch
+            },
+            &CnsaChain {
+                end_entity: &q_leaf,
+                ..qch
+            },
+            &cnsa_opts(),
+        )
+        .unwrap();
     }
 
     /// REQ-X509-093: a path is validated for code signing and for S/MIME.
@@ -7823,6 +8148,9 @@ mod chain_tests {
                 "{wrong:?}"
             );
         }
+        // The CNSA policy applies to these purposes as to any.
+        verify_cnsa_chain(&code, &[&p.int], &p.roots, &with(Purpose::CodeSigning)).unwrap();
+
         // anyExtendedKeyUsage alone: S/MIME, and not code signing.
         let mut any = Vec::new();
         push_tlv(&mut any, T_OID, OID_ANY_EKU);

@@ -891,7 +891,7 @@ fn uri_name_constraints_are_evaluated() {
     }
 }
 
-/// REQ-CFG-009: under the CNSA profiles every certificate presented carries
+/// REQ-CFG-009, REQ-CFG-012: under the CNSA profiles every certificate presented carries
 /// a key of the suite, whether a path uses it or not (RFC 8603 section 4.1;
 /// draft-jenkins-cnsa2-pkix-profile-05 section 4). An ML-KEM-1024 key is a
 /// key of the 2.0 suite although nothing here reads it; a certificate that
@@ -998,6 +998,21 @@ fn cnsa_profiles_hold_every_presented_key_to_the_suite() {
         ))
     );
     assert_eq!(check2(&[&rsa(3072)]), no2);
+
+    // REQ-CFG-012: the CNSA policy's key rule, hybrid with P-384, admits
+    // P-384 alone of these: no ML-DSA-87 or ML-KEM-1024 key alone, no RSA,
+    // and one outsider among several is enough.
+    let check = |certs: &[&[u8]]| verdict(x509::check_cnsa_keys(certs.iter().copied()));
+    let no = Some((
+        ErrorKind::PolicyViolation,
+        "the CNSA policy allows P-384 keys only",
+    ));
+    assert_eq!(check(&[&p384, &unparseable, &p384]), None);
+    assert_eq!(check(&[]), None);
+    for outsider in [&ml87, &ml_kem_1024, &p256, &rsa(3072)] {
+        assert_eq!(check(&[outsider]), no);
+        assert_eq!(check(&[&p384, outsider]), no);
+    }
 }
 
 const ANY_POLICY: &[u8] = &[0x55, 0x1d, 0x20, 0x00];
