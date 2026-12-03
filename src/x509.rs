@@ -3651,13 +3651,46 @@ fn key_usage_bits(bits: u16) -> Vec<u8> {
 /// REQ-X509-024: an issued certificate needs a subject name or alternative name.
 /// REQ-X509-025: every configured DNS alternative name passes syntax and length checks.
 /// REQ-X509-027: issuance requires a subject SPKI accepted by the crypto adapter.
-#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn build(
     params: &CertificateParams<'_>,
     subject_spki: &[u8],
     issuer_name: &[u8],
     issuer_ki: &[u8],
     issuer_key: &dyn Signer,
+    rng: &mut dyn RandomSource,
+    extra: &[Vec<u8>],
+) -> Result<Vec<u8>> {
+    let scheme = default_scheme(issuer_key)?;
+    build_signed(
+        params,
+        subject_spki,
+        issuer_name,
+        issuer_ki,
+        issuer_key,
+        scheme,
+        rng,
+        extra,
+    )
+}
+
+/// The scheme a signer signs with when no policy narrows it: its first.
+fn default_scheme(issuer_key: &dyn Signer) -> Result<SignatureScheme> {
+    issuer_key.algorithms().first().copied().ok_or(Error::new(
+        ErrorKind::InvalidConfig,
+        "issuer key has no scheme",
+    ))
+}
+
+/// [`build`], signing under `scheme`.
+#[allow(clippy::too_many_arguments)]
+fn build_signed(
+    params: &CertificateParams<'_>,
+    subject_spki: &[u8],
+    issuer_name: &[u8],
+    issuer_ki: &[u8],
+    issuer_key: &dyn Signer,
+    scheme: SignatureScheme,
     rng: &mut dyn RandomSource,
     extra: &[Vec<u8>],
 ) -> Result<Vec<u8>> {
@@ -3687,10 +3720,6 @@ fn build(
         return Err(cfg("invalid URI in certificate parameters"));
     }
     sign::public_key(subject_spki).map_err(|_| cfg("subject public key is not usable"))?;
-    let scheme = *issuer_key
-        .algorithms()
-        .first()
-        .ok_or(cfg("issuer key has no scheme"))?;
     let alg = alg_id(scheme)?;
 
     let mut tbs = Vec::new();
@@ -3797,26 +3826,234 @@ fn build(
     Ok(out)
 }
 
-/// Issue a self-signed certificate for `key`.
+/// The rules an issuance is held to, beyond the structural ones every
+/// certificate is. `REQ-X509-094`, `REQ-CFG-014`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IssuancePolicy<'a> {
+    /// Any key and scheme this crate supports. A CA key below the base size
+    /// NSA's CSA PP-26-4956 gives for roots, "RSA 3K or P-384" (action 3),
+    /// is issued with an [`IssuanceWarning::CaKeyBelowBaseSize`].
+    General,
+    /// As [`General`](Self::General), with the advisory's footnote to that
+    /// sentence taken up: "2K may be required for legacy support in certain
+    /// instances." An RSA CA key of at least 2048 bits and below 3072 is
+    /// issued with [`IssuanceWarning::LegacyRsa2048`] in place of the
+    /// below-base-size warning. `reason` is the deployer's record of why;
+    /// it must not be blank. Smaller keys, and EC keys below P-384, still
+    /// warn.
+    GeneralWithLegacyRsa2048 {
+        /// Why the legacy size is needed, for the deployer's records.
+        reason: &'a str,
+    },
+    /// The CNSA policy, exclusive (the advisory's action 5: "configure the
+    /// product to exclusively use the approved cryptography profile"). A
+    /// CA key below P-384 or RSA-3072 is refused, citing action 3; the
+    /// footnote's legacy override is not available. Beyond that, every
+    /// subject key must be P-384 and the issuer must sign with a scheme in
+    /// [`sign::CNSA2_ALGORITHMS`], so an RSA CA key that meets the base
+    /// size is still refused here: the policy's classical half is P-384
+    /// (owner decision D1). Refusals are `policy-violation`.
+    Cnsa,
+}
+
+/// Which CA key an [`IssuanceWarning`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaKeyRole {
+    /// The key being certified, in a CA certificate.
+    Subject,
+    /// The key signing the certificate.
+    Issuer,
+}
+
+/// Something an issuance under [`IssuancePolicy::General`] did not refuse
+/// and the caller should know. `REQ-X509-094`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IssuanceWarning {
+    /// A CA key below "RSA 3K or P-384", the base size for roots in NSA's
+    /// CSA PP-26-4956, action 3. `key` is its `PublicKey::kind_id`.
+    CaKeyBelowBaseSize {
+        /// Which key.
+        role: CaKeyRole,
+        /// Its kind.
+        key: &'static str,
+    },
+    /// An RSA CA key of 2048 bits or more and below 3072, issued under
+    /// [`IssuancePolicy::GeneralWithLegacyRsa2048`]: the advisory's
+    /// footnote, "2K may be required for legacy support in certain
+    /// instances."
+    LegacyRsa2048 {
+        /// Which key.
+        role: CaKeyRole,
+    },
+}
+
+/// A certificate and what its issuance warned of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Issued {
+    /// The certificate, DER.
+    pub certificate: Vec<u8>,
+    /// Warnings, empty when none. Under [`IssuancePolicy::Cnsa`] there are
+    /// none: what would warn is refused.
+    pub warnings: Vec<IssuanceWarning>,
+}
+
+/// How a CA key stands against the advisory's base size for roots.
+enum BaseSize {
+    Meets,
+    Legacy,
+    Below,
+}
+
+/// `REQ-X509-094`: "Verify the use of RSA 3K or P-384 as the base size for
+/// roots" (NSA CSA PP-26-4956, action 3). P-384, P-521 and RSA of 3072 bits
+/// or more meet it; RSA from 2048 bits is the footnote's legacy size; other
+/// classical keys (P-256, Ed25519, Ed448, smaller RSA) are below it. A
+/// post-quantum key is outside that sentence and is not held to it here.
+fn base_size(key: &PublicKey<'_>) -> BaseSize {
+    match key {
+        PublicKey::EcP384(_) | PublicKey::EcP521(_) => BaseSize::Meets,
+        PublicKey::Rsa { .. } => match rsa_bits(key) {
+            Some(bits) if bits >= 3072 => BaseSize::Meets,
+            Some(bits) if bits >= 2048 => BaseSize::Legacy,
+            _ => BaseSize::Below,
+        },
+        PublicKey::EcP256(_) | PublicKey::Ed25519(_) | PublicKey::Ed448(_) => BaseSize::Below,
+        _ => BaseSize::Meets,
+    }
+}
+
+/// Hold one CA key to the base size under `policy`. A key this crate cannot
+/// read is left to the checks that already refuse it, except under the
+/// CNSA policy, which refuses it here.
+fn check_ca_key(
+    spki: &[u8],
+    role: CaKeyRole,
+    policy: IssuancePolicy<'_>,
+    warnings: &mut Vec<IssuanceWarning>,
+) -> Result<()> {
+    let key = match sign::public_key(spki) {
+        Ok(key) => key,
+        Err(_) if policy != IssuancePolicy::Cnsa => return Ok(()),
+        Err(_) => return Err(cnsa_refusal()),
+    };
+    match (base_size(&key), policy) {
+        (BaseSize::Meets, _) => {}
+        (_, IssuancePolicy::Cnsa) => {
+            return Err(Error::new(
+                ErrorKind::PolicyViolation,
+                "NSA CSA PP-26-4956 action 3: a CA key must be P-384, or RSA of 3072 bits or more",
+            ));
+        }
+        (BaseSize::Legacy, IssuancePolicy::GeneralWithLegacyRsa2048 { .. }) => {
+            warnings.push(IssuanceWarning::LegacyRsa2048 { role });
+        }
+        (_, _) => warnings.push(IssuanceWarning::CaKeyBelowBaseSize {
+            role,
+            key: key.kind_id(),
+        }),
+    }
+    Ok(())
+}
+
+fn cnsa_refusal() -> Error {
+    Error::new(
+        ErrorKind::PolicyViolation,
+        "the CNSA policy issues P-384 keys only",
+    )
+}
+
+/// Apply `policy` to an issuance: the CA keys' base size, then, under the
+/// CNSA policy, the subject key and the issuer's scheme. Returns the scheme
+/// to sign with and the warnings.
+fn apply_issuance_policy(
+    params: &CertificateParams<'_>,
+    policy: IssuancePolicy<'_>,
+    subject_spki: &[u8],
+    issuer_key: &dyn Signer,
+    self_signed: bool,
+) -> Result<(SignatureScheme, Vec<IssuanceWarning>)> {
+    if let IssuancePolicy::GeneralWithLegacyRsa2048 { reason } = policy
+        && reason.trim().is_empty()
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidConfig,
+            "the legacy RSA-2048 override needs a recorded reason",
+        ));
+    }
+    let mut warnings = Vec::new();
+    if params.is_ca {
+        check_ca_key(subject_spki, CaKeyRole::Subject, policy, &mut warnings)?;
+    }
+    if !(self_signed && params.is_ca) {
+        check_ca_key(
+            issuer_key.public_key(),
+            CaKeyRole::Issuer,
+            policy,
+            &mut warnings,
+        )?;
+    }
+    if policy != IssuancePolicy::Cnsa {
+        return Ok((default_scheme(issuer_key)?, warnings));
+    }
+    match sign::public_key(subject_spki) {
+        Ok(key) if is_cnsa_key(&key) => {}
+        _ => return Err(cnsa_refusal()),
+    }
+    let scheme = issuer_key
+        .algorithms()
+        .iter()
+        .copied()
+        .find(|s| sign::CNSA2_ALGORITHMS.contains(s))
+        .ok_or(Error::new(
+            ErrorKind::PolicyViolation,
+            "the CNSA policy signs with ECDSA P-384 and SHA-384 only",
+        ))?;
+    Ok((scheme, warnings))
+}
+
+/// Issue a self-signed certificate for `key`, under
+/// [`IssuancePolicy::General`]; its warnings are not returned, so use
+/// [`self_signed_with_policy`] to see them.
 /// REQ-X509-020: self-signed issuance requires a nonempty issuer common name.
 pub fn self_signed(
     params: &CertificateParams<'_>,
     key: &dyn Signer,
     rng: &mut dyn RandomSource,
 ) -> Result<Vec<u8>> {
+    Ok(self_signed_with_policy(params, IssuancePolicy::General, key, rng)?.certificate)
+}
+
+/// Issue a self-signed certificate for `key` under `policy`, returning it
+/// with the policy's warnings. `REQ-X509-094`, `REQ-CFG-014`.
+pub fn self_signed_with_policy(
+    params: &CertificateParams<'_>,
+    policy: IssuancePolicy<'_>,
+    key: &dyn Signer,
+    rng: &mut dyn RandomSource,
+) -> Result<Issued> {
     if params.subject_cn.is_empty() {
         return Err(Error::new(
             ErrorKind::InvalidConfig,
             "self-signed issuer name is empty",
         ));
     }
+    let (scheme, warnings) = apply_issuance_policy(params, policy, key.public_key(), key, true)?;
     let name = encode_name(params.subject_cn);
     let ki = key_identifier(key.public_key())?;
-    build(params, key.public_key(), &name, &ki, key, rng, &[])
+    let certificate = build_signed(params, key.public_key(), &name, &ki, key, scheme, rng, &[])?;
+    Ok(Issued {
+        certificate,
+        warnings,
+    })
 }
 
 /// Issue a certificate for `subject_spki`, signed by the holder of
-/// `issuer_key`, whose certificate is `issuer_cert_der`.
+/// `issuer_key`, whose certificate is `issuer_cert_der`, under
+/// [`IssuancePolicy::General`]; its warnings are not returned, so use
+/// [`issue_with_policy`] to see them.
 /// REQ-X509-021: issuance requires a nonempty subject Name on the issuer certificate.
 pub fn issue(
     params: &CertificateParams<'_>,
@@ -3825,6 +4062,28 @@ pub fn issue(
     issuer_key: &dyn Signer,
     rng: &mut dyn RandomSource,
 ) -> Result<Vec<u8>> {
+    Ok(issue_with_policy(
+        params,
+        IssuancePolicy::General,
+        subject_spki,
+        issuer_cert_der,
+        issuer_key,
+        rng,
+    )?
+    .certificate)
+}
+
+/// Issue a certificate for `subject_spki` under `policy`, signed by the
+/// holder of `issuer_key`, whose certificate is `issuer_cert_der`, returning
+/// it with the policy's warnings. `REQ-X509-094`, `REQ-CFG-014`.
+pub fn issue_with_policy(
+    params: &CertificateParams<'_>,
+    policy: IssuancePolicy<'_>,
+    subject_spki: &[u8],
+    issuer_cert_der: &[u8],
+    issuer_key: &dyn Signer,
+    rng: &mut dyn RandomSource,
+) -> Result<Issued> {
     let issuer = Certificate::parse(issuer_cert_der)?;
     if Der::new(issuer.subject).expect(T_SEQUENCE)?.is_empty() {
         return Err(Error::new(
@@ -3838,19 +4097,26 @@ pub fn issue(
             "issuer key does not match the issuer certificate",
         ));
     }
+    let (scheme, warnings) =
+        apply_issuance_policy(params, policy, subject_spki, issuer_key, false)?;
     let ki = match issuer.ext.ski {
         Some(k) => k.to_vec(),
         None => key_identifier(issuer.spki)?,
     };
-    build(
+    let certificate = build_signed(
         params,
         subject_spki,
         issuer.subject,
         &ki,
         issuer_key,
+        scheme,
         rng,
         &[],
-    )
+    )?;
+    Ok(Issued {
+        certificate,
+        warnings,
+    })
 }
 
 /// Run both path validators and require them to agree, so the fixed-slot
@@ -8110,6 +8376,282 @@ mod chain_tests {
             &cnsa_opts(),
         )
         .unwrap();
+    }
+
+    /// REQ-CFG-014: the CNSA policy is exclusive (NSA CSA PP-26-4956,
+    /// action 5). Every signature algorithm IronCrypto names is enumerated:
+    /// the policy's list holds those the policy permits and no other, and
+    /// nothing outside it is verified, issued or signed with under the
+    /// policy. The permitted set is written out here, not read from the
+    /// list, so adding an outsider to the list fails this test.
+    #[test]
+    fn cnsa_policy_is_exclusive() {
+        // ECDSA P-384 with SHA-384 (CNSA 1.0) and, once IronCrypto names
+        // it, the composite ML-DSA-87 with ECDSA P-384 and SHA-512.
+        const PERMITTED: &[&str] = &["ecdsa-p384-sha384", "mldsa87-ecdsa-p384-sha512"];
+        for alg in sign::CNSA2_ALGORITHMS {
+            assert!(PERMITTED.contains(&alg.id()), "outsider {}", alg.id());
+        }
+        for alg in SignatureScheme::ALL {
+            assert_eq!(
+                sign::CNSA2_ALGORITHMS.contains(alg),
+                PERMITTED.contains(&alg.id()),
+                "{}",
+                alg.id()
+            );
+        }
+        // The post-quantum half of a dual pair is ML-DSA-87 and only that,
+        // and it is never the policy's list.
+        assert_eq!(sign::CNSA2_PQ_CHAIN_ALGORITHMS, [SignatureScheme::MlDsa87]);
+        assert!(!sign::CNSA2_ALGORITHMS.contains(&SignatureScheme::MlDsa87));
+
+        // Verification: a chain of each key kind this crate can issue with
+        // is accepted under the policy exactly when its scheme is permitted,
+        // and the key rule agrees.
+        let mut r = rng();
+        let rsa = SigningKey::rsa(ic_rsa::generate(3072, &mut r).unwrap()).unwrap();
+        for &k in KeyKind::ALL {
+            let p = pki([k, k, k]);
+            let scheme = Certificate::parse(&p.leaf)
+                .unwrap()
+                .signature_scheme()
+                .unwrap();
+            let permitted = PERMITTED.contains(&scheme.id());
+            assert_eq!(
+                verify_cnsa_chain(&p.leaf, &[&p.int], &p.roots, &cnsa_opts()).is_ok(),
+                permitted,
+                "{k:?}"
+            );
+            assert_eq!(
+                check_cnsa_keys([p.leaf.as_slice()].into_iter()).is_ok(),
+                permitted,
+                "{k:?}"
+            );
+        }
+        let rsa_root = self_signed(&params("RSA Root", &[], true), &rsa, &mut r).unwrap();
+        let mut rsa_roots = RootStore::new();
+        rsa_roots.add_der(&rsa_root).unwrap();
+        let leaf_key = SigningKey::generate(KeyKind::EcdsaP384, &mut r).unwrap();
+        let rsa_leaf = issue(
+            &params("leaf", &["leaf.example.com"], false),
+            leaf_key.spki(),
+            &rsa_root,
+            &rsa,
+            &mut r,
+        )
+        .unwrap();
+        verify_both(&rsa_leaf, &[], &rsa_roots, &opts()).unwrap();
+        assert!(verify_cnsa_chain(&rsa_leaf, &[], &rsa_roots, &cnsa_opts()).is_err());
+
+        // Issuance: under the policy, only a P-384 issuer signs, only with a
+        // permitted scheme, and only a P-384 subject key is certified.
+        let issuers: Vec<SigningKey> = KeyKind::ALL
+            .iter()
+            .map(|&k| SigningKey::generate(k, &mut r).unwrap())
+            .chain(core::iter::once(rsa))
+            .collect();
+        for issuer in &issuers {
+            let issued = self_signed_with_policy(
+                &params("CA", &[], true),
+                IssuancePolicy::Cnsa,
+                issuer,
+                &mut r,
+            );
+            let p384 = issuer.kind_id() == "ecdsa-p384";
+            assert_eq!(issued.is_ok(), p384, "{}", issuer.kind_id());
+            if let Ok(issued) = issued {
+                let scheme = Certificate::parse(&issued.certificate)
+                    .unwrap()
+                    .signature_scheme()
+                    .unwrap();
+                assert!(PERMITTED.contains(&scheme.id()));
+                assert!(issued.warnings.is_empty());
+            } else {
+                assert_eq!(
+                    issued.unwrap_err().kind(),
+                    ErrorKind::PolicyViolation,
+                    "{}",
+                    issuer.kind_id()
+                );
+            }
+        }
+        let ca_key = &issuers[1];
+        assert_eq!(ca_key.kind_id(), "ecdsa-p384");
+        let ca = self_signed_with_policy(
+            &params("CA", &[], true),
+            IssuancePolicy::Cnsa,
+            ca_key,
+            &mut r,
+        )
+        .unwrap()
+        .certificate;
+        for subject in &issuers {
+            let issued = issue_with_policy(
+                &params("leaf", &["leaf.example.com"], false),
+                IssuancePolicy::Cnsa,
+                subject.spki(),
+                &ca,
+                ca_key,
+                &mut r,
+            );
+            assert_eq!(
+                issued.is_ok(),
+                subject.kind_id() == "ecdsa-p384",
+                "{}",
+                subject.kind_id()
+            );
+        }
+    }
+
+    /// REQ-X509-094: NSA CSA PP-26-4956, action 3: "Verify the use of RSA
+    /// 3K or P-384 as the base size for roots". Issuance holds every CA key
+    /// to it, the key certified in a CA certificate and the key signing:
+    /// refused under the CNSA policy, citing the advisory; warned of under
+    /// the general one; and under the footnote's documented override ("2K
+    /// may be required for legacy support in certain instances") an RSA key
+    /// of 2048 bits is recorded as that, not as below the base size.
+    #[test]
+    fn ca_keys_are_held_to_the_advisorys_base_size_for_roots() {
+        let mut r = rng();
+        let floor = Some((
+            ErrorKind::PolicyViolation,
+            "NSA CSA PP-26-4956 action 3: a CA key must be P-384, or RSA of 3072 bits or more",
+        ));
+        let verdict = |i: &Result<Issued>| i.as_ref().err().map(|e| (e.kind(), e.context()));
+        let legacy = IssuancePolicy::GeneralWithLegacyRsa2048 {
+            reason: "relying parties that cannot verify RSA-3072, until 2027",
+        };
+        let rsa2048 = SigningKey::rsa(ic_rsa::generate(2048, &mut r).unwrap()).unwrap();
+        let rsa3072 = SigningKey::rsa(ic_rsa::generate(3072, &mut r).unwrap()).unwrap();
+        let below = |key: &'static str| {
+            alloc::vec![IssuanceWarning::CaKeyBelowBaseSize {
+                role: CaKeyRole::Subject,
+                key,
+            }]
+        };
+        let ca = params("Root", &[], true);
+        for &k in KeyKind::ALL {
+            let key = SigningKey::generate(k, &mut r).unwrap();
+            let meets = matches!(
+                k,
+                KeyKind::EcdsaP384
+                    | KeyKind::EcdsaP521
+                    | KeyKind::MlDsa44
+                    | KeyKind::MlDsa65
+                    | KeyKind::MlDsa87
+            );
+            let general = self_signed_with_policy(&ca, IssuancePolicy::General, &key, &mut r)
+                .unwrap()
+                .warnings;
+            assert_eq!(general, if meets { alloc::vec![] } else { below(k.id()) });
+            let with_override = self_signed_with_policy(&ca, legacy, &key, &mut r)
+                .unwrap()
+                .warnings;
+            assert_eq!(
+                with_override, general,
+                "{k:?}: the override is for RSA only"
+            );
+            let cnsa = self_signed_with_policy(&ca, IssuancePolicy::Cnsa, &key, &mut r);
+            if meets {
+                // At or above the base size, refused only if it is not the
+                // policy's key.
+                assert_eq!(cnsa.is_ok(), k == KeyKind::EcdsaP384, "{k:?}");
+            } else {
+                assert_eq!(verdict(&cnsa), floor, "{k:?}");
+            }
+        }
+        // RSA: 2048 bits is below the base size, and the legacy size.
+        let general =
+            self_signed_with_policy(&ca, IssuancePolicy::General, &rsa2048, &mut r).unwrap();
+        assert_eq!(general.warnings, below("rsa"));
+        let root2048 = self_signed_with_policy(&ca, legacy, &rsa2048, &mut r).unwrap();
+        assert_eq!(
+            root2048.warnings,
+            [IssuanceWarning::LegacyRsa2048 {
+                role: CaKeyRole::Subject
+            }]
+        );
+        assert_eq!(
+            verdict(&self_signed_with_policy(
+                &ca,
+                IssuancePolicy::Cnsa,
+                &rsa2048,
+                &mut r
+            )),
+            floor
+        );
+        // An override needs its reason written down.
+        assert_eq!(
+            self_signed_with_policy(
+                &ca,
+                IssuancePolicy::GeneralWithLegacyRsa2048 { reason: " " },
+                &rsa2048,
+                &mut r
+            )
+            .unwrap_err()
+            .kind(),
+            ErrorKind::InvalidConfig
+        );
+        // RSA-3072 meets the base size; the CNSA policy still refuses it,
+        // as not its key, and not as below the base size.
+        let root3072 =
+            self_signed_with_policy(&ca, IssuancePolicy::General, &rsa3072, &mut r).unwrap();
+        assert!(root3072.warnings.is_empty());
+        let e = self_signed_with_policy(&ca, IssuancePolicy::Cnsa, &rsa3072, &mut r).unwrap_err();
+        assert_eq!(
+            (e.kind(), e.context()),
+            (
+                ErrorKind::PolicyViolation,
+                "the CNSA policy issues P-384 keys only"
+            )
+        );
+
+        // The signing key is a CA key too: an end-entity certificate issued
+        // by an RSA-2048 root is warned of, as the issuer's.
+        let leaf_key = SigningKey::generate(KeyKind::EcdsaP384, &mut r).unwrap();
+        let leaf = params("leaf", &["leaf.example.com"], false);
+        let issued = issue_with_policy(
+            &leaf,
+            IssuancePolicy::General,
+            leaf_key.spki(),
+            &root2048.certificate,
+            &rsa2048,
+            &mut r,
+        )
+        .unwrap();
+        assert_eq!(
+            issued.warnings,
+            [IssuanceWarning::CaKeyBelowBaseSize {
+                role: CaKeyRole::Issuer,
+                key: "rsa"
+            }]
+        );
+        // A small subject key in a CA certificate, under a sound issuer.
+        let small = SigningKey::generate(KeyKind::EcdsaP256, &mut r).unwrap();
+        let issued = issue_with_policy(
+            &params("Int", &[], true),
+            IssuancePolicy::General,
+            small.spki(),
+            &root3072.certificate,
+            &rsa3072,
+            &mut r,
+        )
+        .unwrap();
+        assert_eq!(issued.warnings, below("ecdsa-p256"));
+        // The same certificates come out of the warning-free forms.
+        let plain = self_signed(&ca, &rsa2048, &mut r).unwrap();
+        Certificate::parse(&plain).unwrap();
+        // An end-entity key is not a CA key: no warning for a small one.
+        let issued = issue_with_policy(
+            &leaf,
+            IssuancePolicy::General,
+            small.spki(),
+            &root3072.certificate,
+            &rsa3072,
+            &mut r,
+        )
+        .unwrap();
+        assert!(issued.warnings.is_empty());
     }
 
     /// REQ-X509-093: a path is validated for code signing and for S/MIME.
