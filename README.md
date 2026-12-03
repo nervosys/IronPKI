@@ -11,7 +11,8 @@ of the stack, not members of it.
 0.3.4's certificate code, moved here with its tests: parsing, path
 validation, name matching, CRLs, OCSP responses, issuance and, since 0.3,
 PKCS#10 certificate requests. It validates
-for a `Purpose`, including a TPM endorsement key, within the caller's
+for a `Purpose`, including a TPM endorsement key, code signing and
+S/MIME, within the caller's
 `Limits`, against the caller's `TrustAnchor`s. IronSocketLayer moves onto it
 in its 0.4.0.
 
@@ -29,7 +30,8 @@ become one implementation.
 
 | Item | Purpose |
 | --- | --- |
-| `Purpose` | What a path is validated for: TLS server, TLS client or TPM endorsement key, with its extended-key-usage OID |
+| `Purpose` | What a path is validated for: TLS server, TLS client, TPM endorsement key, code signing or S/MIME (email protection), with its extended-key-usage OID |
+| `IssuancePolicy` | The rules an issuance is held to: general, which warns of a CA key below P-384 or RSA-3072, or CNSA, which refuses it and anything outside the CNSA policy |
 | `TrustAnchor` | A caller-chosen anchor: a certificate, or a key-form anchor with its name constraints |
 | `Limits` | Hard bounds on path length, candidates, anchors, signature checks and certificate size, with `DEFAULT` (offline) and `ONLINE` (handshake) presets |
 | `Revocation` | Whether revocation is not checked, checked if supplied, or required |
@@ -39,7 +41,7 @@ unsafe code, and depends only on IronCrypto (`ic-core`, `ic-sig`, `ic-pkix`,
 `ic-hash`, 0.4.0 or later). Signatures are verified by `ic-sig`, and the tests
 sign with its `SoftwareSigner`; nothing here implements a primitive.
 
-## Post-quantum certificates and CNSA 2.0
+## Post-quantum certificates and the CNSA policy
 
 NSA's press release of 2026-12-02, [NSA Advises Immediate Transition to
 Post-Quantum Cryptography to Protect National Security Systems][nsa], says
@@ -48,13 +50,12 @@ National Security Algorithm Suite 2.0 (CNSA 2.0)". Among the actions it then
 tells organizations to prioritize are "Inventory cryptographic dependencies,
 including public-key algorithms, digital signatures, and firmware validation
 mechanisms" and "Prioritize quantum-resistant firmware signatures and
-hardware roots of trust". It is named here as the companion to the NSA
-advisory "Immediate Actions to Push Toward Post-Quantum", which has not been
-read for this document.
-
-<!-- TODO(advisory-csa): map the actions of the NSA Cybersecurity Advisory
-"Immediate Actions to Push Toward Post-Quantum" (2026-12-01) to this section
-once the owner supplies the PDF. Nothing here is attributed to it. -->
+hardware roots of trust". Its companion is NSA's Cybersecurity Advisory
+PP-26-4956, "Immediate Actions to Push Toward Post-Quantum" (December 2026).
+[SECURITY.md](SECURITY.md#government-advisories-and-research-results-2026-11-30-to-2026-12-03)
+maps both, the ONCD/NSA/CISA joint statement, the CISA alert and
+coordination guide, the formal-math lattice papers and CIRG's assessment to
+what IronPKI does and what is left to the operator, action by action.
 
 This is what IronPKI does and does not do, on IronCrypto 0.4.0. It is a
 statement of support, not of validation: neither IronPKI nor IronCrypto is
@@ -63,7 +64,7 @@ FIPS 140-3 validated, and nothing here is approved by NSA.
 | Algorithm | In certificates, CRLs and OCSP responses |
 | --- | --- |
 | ML-DSA-44, -65, -87 (FIPS 204, RFC 9881) | Keys and signatures: parsed, issued and verified. All three are in the default allowlist, `sign::VERIFY_ALGORITHMS`. |
-| Composite ML-DSA (draft-ietf-lamps-pq-composite-sigs) | Not supported. IronCrypto 0.4.0 verifies them, but IronPKI refuses such a key or signature algorithm as `unsupported-certificate`. |
+| Composite ML-DSA (draft-ietf-lamps-pq-composite-sigs) | Not supported. IronCrypto 0.4.0 verifies the ML-DSA + Ed25519/Ed448 composites, which are outside both CNSA suites, but IronPKI refuses such a key or signature algorithm as `unsupported-certificate`. The ML-DSA-87 + ECDSA P-384 composite the CNSA policy needs is not in IronCrypto yet. |
 | SLH-DSA (FIPS 205, all twelve parameter sets) | Not supported in certificates, for the same reason. |
 | HSS/LMS (RFC 8554, SP 800-208) | Not supported in certificates, for the same reason. IronCrypto 0.4.0 reads an HSS/LMS key in an X.509 `SubjectPublicKeyInfo` (RFC 9802 is the X.509 profile for HSS and XMSS; RFC 9708 is the CMS profile, and RFC 9802 points to it for the HSS identifier) and verifies a signature; IronPKI does not use either. |
 | XMSS | Not in IronCrypto 0.4.0; XMSS verification is available from the next IronCrypto release. |
@@ -75,8 +76,9 @@ FIPS 140-3 validated, and nothing here is approved by NSA.
   firmware and code signing, per NIST SP 800-208, in NSA's Cybersecurity
   Advisory "Announcing the Commercial National Security Algorithm Suite 2.0"
   (September 2022, U/OO/194427-22); the 2026-12-02 press release is not the
-  source of that. IronPKI does not verify a firmware image or a
-  code signature, and does not validate an HSS/LMS certificate. A firmware
+  source of that. IronPKI validates a code-signing certificate path
+  (`Purpose::CodeSigning`), but does not verify a firmware image or a code
+  signature, and does not validate an HSS/LMS certificate. A firmware
   verifier would call IronCrypto's `ic-lms` directly; IronPKI would be needed
   only where the signing key is certified in X.509, and it cannot do that
   today. Treat LMS/HSS firmware keys as outside this crate.
@@ -86,52 +88,77 @@ FIPS 140-3 validated, and nothing here is approved by NSA.
   device's owner to establish.
 - **The TLS handshake.** Proof of possession and key-exchange negotiation
   (ML-KEM-1024 under CNSA 2.0) belong to the TLS implementation, not here.
-- **Trust anchors.** `check_cnsa2_keys` checks certificates a peer presents.
-  A trust store is the caller's: provision only ML-DSA-87 anchors, or run the
-  check over them at load time.
+- **Trust anchors.** `verify_cnsa_chain` refuses a path that ends at an
+  anchor without a P-384 key, but a trust store is the caller's: provision
+  only the anchors the policy allows.
 - **Hybrids.** Composite certificates are the usual way to hold a classical and
-  a post-quantum key in one certificate. They are not available here; use
-  separate trust stores and policies for each cohort instead.
+  a post-quantum key in one certificate. They are not available here until
+  IronCrypto provides ML-DSA-87 + ECDSA P-384. Until then the hybrid is two
+  chains, both required (`verify_cnsa_dual`), with separate trust stores for
+  each cohort.
 
-### A "CNSA 2.0 only" policy
+### The CNSA policy: hybrid with P-384, never lattice-alone
 
-`sign::CNSA2_ALGORITHMS` is `[ML-DSA-87]`. As
-`VerifyOptions::allowed_schemes` it holds every certificate link, CRL and
-OCSP response to ML-DSA-87, and refuses ML-DSA-44, ML-DSA-65 and every
-classical scheme. It limits signatures only: an ML-DSA-87 CA can still sign
-a certificate that carries a classical key. `x509::check_cnsa2_keys` is the
-other half, and holds every presented key to ML-DSA-87 or ML-KEM-1024
-(draft-jenkins-cnsa2-pkix-profile-05, section 4). Use both:
+The stack's national-security profiles are hybrid: signatures need ML-DSA-87
+**and** ECDSA P-384, never ML-DSA-87 alone (owner decision, 2026-12-03). That
+is a stricter local policy built from CNSA 2.0's ML-DSA-87 and CNSA 1.0's
+P-384, not CNSA 2.0 as listed. On IronCrypto 0.4, which has no ML-DSA-87 +
+ECDSA P-384 composite, it is:
+
+- `sign::CNSA2_ALGORITHMS`: ECDSA P-384 with SHA-384, alone, as the interim.
+  The composite MLDSA87-ECDSA-P384-SHA512 joins it when IronCrypto provides
+  it.
+- `x509::verify_cnsa_chain`: a path with P-384 keys in every certificate
+  offered, ECDSA P-384 on every link, CRL and OCSP response, and a P-384
+  anchor. The caller's allowlist is replaced by the policy's.
+- `x509::verify_cnsa_dual`: the interim hybrid. The P-384 path above **and**
+  an ML-DSA-87 path, for the same subject, both required.
+- `x509::issue_with_policy` / `self_signed_with_policy` with
+  `IssuancePolicy::Cnsa`: only P-384 keys, signed with ECDSA P-384 by a P-384
+  issuer, and no CA key below the advisory's base size for roots.
+
+The policy is exclusive. Nothing outside it is verified, issued or signed
+with under it, and a test that enumerates every signature algorithm
+IronCrypto names fails if that changes (`REQ-CFG-014`).
 
 ```rust
 use ironpki::{
     Limits, Purpose, Result,
-    sign::CNSA2_ALGORITHMS,
-    x509::{self, ChainReport, RootStore, ServerName, VerifyOptions},
+    sign::VERIFY_ALGORITHMS,
+    x509::{self, CnsaChain, DualChainReport, ServerName, VerifyOptions},
 };
 
-fn verify_cnsa2_server(
-    leaf: &[u8],
-    intermediates: &[&[u8]],
-    roots: &RootStore,
+fn verify_cnsa_server(
+    classical: &CnsaChain<'_>,
+    post_quantum: &CnsaChain<'_>,
     server_name: &ServerName<'_>,
     now: u64,
-) -> Result<ChainReport> {
-    x509::check_cnsa2_keys(core::iter::once(leaf).chain(intermediates.iter().copied()))?;
-    let mut opts = VerifyOptions::new(now, Purpose::TlsServer, CNSA2_ALGORITHMS, Limits::ONLINE);
+) -> Result<DualChainReport> {
+    // The allowlist passed here is replaced by each chain's own.
+    let mut opts = VerifyOptions::new(now, Purpose::TlsServer, VERIFY_ALGORITHMS, Limits::ONLINE);
     opts.accept_anchor_as_leaf = false;
-    let report = x509::verify_chain(leaf, intermediates, roots, &opts)?;
-    x509::verify_name(leaf, server_name)?;
+    let report = x509::verify_cnsa_dual(classical, post_quantum, &opts)?;
+    x509::verify_name(classical.end_entity, server_name)?;
     Ok(report)
 }
 ```
 
-Tests: ML-DSA-87 end-entity, intermediate and root certificates validate
-under the list; ML-DSA-44 and ML-DSA-65 on a signing link are refused, and a
-smaller leaf key is refused by `check_cnsa2_keys`; CRLs and OCSP responses
-signed with ML-DSA-87 are accepted and ML-DSA-65 ones refused
-(`REQ-CFG-010`); SLH-DSA, HSS/LMS and composite keys and signature
-algorithms are refused as unsupported (`REQ-CFG-011`).
+`x509::check_cnsa2_keys` remains as the key rule of
+draft-jenkins-cnsa2-pkix-profile-05 (ML-DSA-87 or ML-KEM-1024). It admits
+lattice keys alone, so it is not the policy.
+
+### CA keys at issuance
+
+NSA's advisory says "Verify the use of RSA 3K or P-384 as the base size for
+roots", with the footnote "2K may be required for legacy support in certain
+instances." Issuance checks every CA key against that: the key a CA
+certificate certifies, and the key that signs. Under `IssuancePolicy::Cnsa`
+a smaller key is refused. Under `IssuancePolicy::General` it is issued, with
+an `IssuanceWarning` in the `Issued` result. Under
+`IssuancePolicy::GeneralWithLegacyRsa2048 { reason }`, the footnote's
+override, an RSA key from 2048 bits is recorded as legacy, and the reason
+must be given. `self_signed` and `issue` are the general policy without the
+warnings: use the `_with_policy` forms to see them.
 
 ### Planning the migration
 
@@ -154,7 +181,7 @@ checked against certificates made with PyCA `cryptography`.
 Done: `TrustAnchor` and `Limits` in the validator's interface; a report that
 names its anchor by subject and key; pinning a leaf as an explicit option.
 Done: a traceability matrix, [docs/TRACEABILITY.md](docs/TRACEABILITY.md), of
-163 requirements and the tests that verify them, enforced by a test.
+168 requirements and the tests that verify them, enforced by a test.
 Done: name constraints evaluated for rfc822Name, directoryName and URI names
 as well as DNS names and addresses; certificate policies processed, with the
 caller's own policy inputs; IronSocketLayer 0.4.0 depends on this crate in place

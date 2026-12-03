@@ -101,34 +101,262 @@ So that nothing is assumed:
 - A TPM endorsement-key certificate is validated as a path. Binding it to a
   TPM's public area, and credential activation, are the caller's.
 
-## Research results and expert assessments
+## Government advisories and research results (2026-11-30 to 2026-12-03)
 
-NSA's press release of 2026-12-02 is cited in the
-[README](README.md#post-quantum-certificates-and-cnsa-20). This section is
-separate from it.
+This section maps eight documents to what IronPKI does, and separates that
+from what an operator must do. IronPKI implements the recommendations of
+these documents where a certificate library can; it is not assessed against
+any of them. Nobody certifies conformance to an advisory. **IronPKI and
+IronCrypto are not FIPS 140-3 validated** (no CMVP certificate exists), so
+neither is an "appropriately validated product" in the press release's
+words, and a CNSA-listed algorithm here is not a CNSA deployment. Nothing
+here is approved, endorsed or reviewed by NSA, CISA or ONCD.
 
-**Lattice cryptanalysis, November 2026.** Anthropic's paper "Galactic
-quasi-polynomial quantum algorithms for integral and module lattices",
-formalized in Lean
-([anthropics/formal-math at commit 487d55985d80f85f6b749248c513ec43eae38336, `lattices/`](https://github.com/anthropics/formal-math/tree/487d55985d80f85f6b749248c513ec43eae38336/lattices)),
-gives quantum algorithms for random search Module-LWE that are
-quasi-polynomial in the ring degree when the module rank is polylogarithmic.
-The formalization proves its statements on ML-KEM-like schemes to hold from
-ring degree 2^29 for key recovery and 2^30 for message recovery, and on
-ML-DSA-like keys from 2^30 for recovery of s1; these are where the statements
-are proved to hold, not lower bounds. FIPS 203 and 204 fix the degree at 256,
-and the authors state that the algorithms are not practical for the parameter
-sets of ML-KEM and ML-DSA. The Cryptography Incident Review Group's
-["Initial Assessment of Anthropic's Findings on Lattice Cryptography"](https://cirg.org/statements/1/)
-(2026-11-30;
-[archived](https://web.archive.org/web/20261130231515/https://cirg.org/statements/1/))
-finds the attack far short of compromising the current NIST standards. It
-recommends continuing the transition, the highest security level each
-application can support and agile designs, and encourages hybrids that
-combine schemes based on different mathematical foundations. Neither source
-shows an attack that reaches any parameter set in use. IronPKI parses, issues
-and verifies ML-DSA-44, -65 and -87 certificates, CRLs and OCSP responses, and
-`sign::CNSA2_ALGORITHMS` holds a path to ML-DSA-87, the highest ML-DSA level;
-it refuses composite ML-DSA keys and signatures as unsupported
-(`REQ-CFG-011`), so it offers no hybrid certificate, and a deployment that
-wants both kinds keeps separate classical and post-quantum trust stores.
+Quotations are taken only from the documents' text as the stack recorded it
+(IronCrypto's `SECURITY.md`, and the advisory's text from the PDF the owner
+supplied). Where a site refused automated retrieval that is noted.
+
+### The sources
+
+1. **NSA press release**, 2026-12-02, issued by the National Security Agency:
+   *NSA Advises Immediate Transition to Post-Quantum Cryptography to Protect
+   National Security Systems*,
+   <https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/>
+   (text from a search engine's crawl; the site refused automated retrieval).
+2. **Joint statement, NSA-hosted copy**, 2026-12-02, issued by the Office of
+   the National Cyber Director, NSA and CISA: *Joint Statement from ONCD, NSA,
+   and CISA on Recent Advances in Cryptographic and Cybersecurity
+   Capabilities*,
+   <https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662453/joint-statement-from-oncd-nsa-and-cisa-on-recent-advances-in-cryptographic-and/>
+   (text from a search engine's crawl, truncated).
+3. **Joint statement, CISA-hosted copy**, released 2026-12-02, issued by ONCD,
+   NSA and CISA: *Joint Statement on Recent Advances in Cryptographic and
+   Cybersecurity Capabilities*, subtitled *Importance of Coordination Across
+   Industries to Protect our Digital Infrastructure and the American People*,
+   <https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities>.
+   The same statement as item 2. It cites Executive Order 14412 ("Securing the
+   Nation Against Advanced Cryptographic Attacks").
+4. **NSA Cybersecurity Advisory PP-26-4956**, December 2026, Ver 1.0 (dated
+   2026-12-01 in its URL), issued by NSA: *Immediate Actions to Push Toward
+   Post-Quantum*,
+   <https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF>.
+   The site refuses automated retrieval; the owner supplied the PDF on
+   2026-12-03, SHA-256
+   `5a77407358a0a585ac3821895e3aeba12503cc3f55a0ee152f4c0d1ebbce786a`. It is
+   not kept in this repository.
+5. **CISA alert**, 2026-11-30, issued by CISA: *Defending Against Malicious
+   Use of Agentic Offensive Frameworks*,
+   <https://www.cisa.gov/news-events/alerts/2026/11/30/defending-against-malicious-use-agentic-offensive-frameworks>.
+6. **CISA guide**, 2026-12-02, issued by CISA with the U.S. Army and federal
+   partners: *Defense Critical Infrastructure Community Coordination Guide*,
+   <https://www.cisa.gov/resources-tools/resources/defense-critical-infrastructure-community-coordination-guide>.
+7. **Anthropic, formal-math `lattices/`**, the README and its four papers,
+   issued by Anthropic, pinned at commit
+   `487d55985d80f85f6b749248c513ec43eae38336` (November 2026), with Lean
+   formalizations (entry points `PaperDefs/P01.lean` to `P04.lean`):
+   - README:
+     <https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/README.md>
+   - *Galactic quasi-polynomial quantum algorithms for integral and module
+     lattices*:
+     <https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/papers/01-quasi-polynomial-quantum-algorithms.pdf>
+   - *Approximate search SVP reduces to SIS and SIVP and, quantumly, to LWE
+     and GapSVP*:
+     <https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/papers/02-search-svp-to-sis-and-lwe.pdf>
+   - *A converse of the dual attack, and a quantum equivalence of SIVP and LWE
+     at small noise rates*:
+     <https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/papers/03-converse-of-the-dual-attack.pdf>
+   - *Public-key encryption from GapSVP within Õ(n), classically: an adaptive
+     reduction to decision LWE in dimension kn with exponential modulus*:
+     <https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/papers/04-pke-from-gapsvp-classical.pdf>
+8. **Cryptography Incident Review Group (CIRG)**, 2026-11-30: *Initial
+   Assessment of Anthropic's Findings on Lattice Cryptography*,
+   <https://cirg.org/statements/1/>
+   ([archived](https://web.archive.org/web/20261130231515/https://cirg.org/statements/1/)).
+
+### What IronPKI's CNSA policy is
+
+The stack's owner decided on 2026-12-03 that national-security (CNSA)
+profiles are hybrid with P-384 and never lattice-alone: signatures need
+ML-DSA-87 **and** ECDSA P-384, in one composite certificate where a standard
+exists (draft-ietf-lamps-pq-composite-sigs, MLDSA87-ECDSA-P384-SHA512), or
+as two signatures otherwise, both required. That is a stricter local policy
+built from CNSA 2.0 components (the advisory's Table I) and CNSA 1.0's P-384
+(Table II), not "CNSA 2.0" as listed, and this document does not call it
+conformant to either.
+
+On IronCrypto 0.4, which has no ML-DSA-87 + ECDSA P-384 composite:
+
+- `sign::CNSA2_ALGORITHMS` is ECDSA P-384 with SHA-384 alone, the interim the
+  advisory's action 6 names ("An interim solution may be to update to use CNSA
+  1.0 algorithms"). The composite joins it when IronCrypto provides one.
+  ML-DSA-87 alone is not in it.
+- `x509::verify_cnsa_chain` validates a path under the policy: P-384 keys in
+  every certificate offered, ECDSA P-384 on every link, CRL and OCSP response,
+  and a P-384 anchor (`REQ-CFG-010`, `REQ-CFG-012`).
+- `x509::verify_cnsa_dual` is the interim hybrid: it requires that P-384 path
+  **and** an ML-DSA-87 path for the same subject (`REQ-CFG-013`).
+- `x509::issue_with_policy` and `self_signed_with_policy` under
+  `IssuancePolicy::Cnsa` issue only P-384 keys, signed with ECDSA P-384 by a
+  P-384 issuer (`REQ-CFG-014`).
+- The policy is exclusive: a test enumerates every signature algorithm
+  IronCrypto names and fails if the policy's list admits any outside the
+  permitted set, or if any chain or issuance outside it gets through
+  (`cnsa_policy_is_exclusive`).
+- SHA-384 is the only hash a signature uses under the policy. Built OCSP
+  responses identify certificates with SHA-384 (`REQ-OCSP-035`).
+
+`x509::check_cnsa2_keys` remains as the key rule of
+draft-jenkins-cnsa2-pkix-profile-05 (ML-DSA-87 or ML-KEM-1024), released in
+0.5.0. It admits lattice keys alone, so it is a building block and not the
+policy. The general-purpose default, `sign::VERIFY_ALGORITHMS`, is unchanged.
+It is for deployments that are not national-security systems, and it accepts
+classical and ML-DSA certificates alike.
+
+### 1. The NSA press release
+
+It says "NSS owners and operators must prioritize implementation of
+Commercial National Security Algorithm Suite 2.0 (CNSA 2.0), identify
+quantum-vulnerable cryptographic dependencies and establish modernization
+plans". Its actions:
+
+- *"Inventory cryptographic dependencies, including public-key algorithms,
+  digital signatures, and firmware validation mechanisms."* **IronPKI:** a
+  successful validation's `ChainReport` names the leaf key type, the scheme
+  on each verified link and the anchor's subject and key. **Operator:** run
+  that over the deployment and inventory the anchors no path used.
+- *"Prioritize quantum-resistant firmware signatures and hardware roots of
+  trust, which may be difficult or impossible to update after acquisition."*
+  **IronPKI:** validates code-signing certificate paths
+  (`Purpose::CodeSigning`) and TPM endorsement-key paths. It does not verify
+  a firmware image, and it does not validate HSS/LMS or XMSS certificates
+  (see the README's gaps). **Operator:** firmware verification and roots of
+  trust.
+- *"Specify CNSA 2.0 requirements in acquisitions and prioritize
+  appropriately validated products."* **Not met** by IronPKI: it is not
+  validated.
+- *"Develop transition plans for fielded equipment, including hardware
+  replacement when necessary."* **Operator.**
+- *"Ensure systems support cryptographic agility, including sufficient
+  processing power, memory, and capacity for future algorithm updates."*
+  **IronPKI:** the allowlist is the caller's (`VerifyOptions::allowed_schemes`),
+  so one scheme can be removed without a new release. **Operator:** sizing.
+- *"Track and report quantum-vulnerable systems in accordance with applicable
+  requirements."* **Operator**, using reports as above.
+
+### 2 and 3. The joint statement (both copies)
+
+The statement's assessment is that "recent SI advances do not present an
+immediate and widespread threat to that cryptography", and it calls on
+industry and government "to expeditiously upgrade our digital infrastructure
+and cybersecurity capabilities". It names no algorithm and asks nothing
+specific of a certificate library. **IronPKI's response** is the hybrid CNSA
+policy above and the CA key checks below. **Operator:** the upgrade itself.
+
+### 4. The NSA Cybersecurity Advisory's six actions
+
+Each heading is quoted, with the bullets that bear on a certificate library.
+
+1. *"Inventory where cryptography is currently used"*. **Operator**, with
+   IronPKI describing what it validated. It asks to "Record which algorithms
+   each system uses for key establishment, signatures, and certificates,
+   particularly checking for algorithms not approved in CNSA 2.0 or CNSA 1.0
+   (e.g., DSA, elliptic curves other than P-384 or P-521 for ECDH or ECDSA,
+   EdDSA, deprecated Diffie-Hellman groups, pairing-based cryptography)."
+   **IronPKI:** `ChainReport` records the leaf key and each link's scheme.
+   The default allowlist accepts P-256, Ed25519 and RSA-2048, which such an
+   inventory would flag; the CNSA policy accepts none of them. DSA is not
+   implemented. **Operator:** the inventory.
+2. *"Move TLS services to TLS 1.3 with approved crypto profiles"*. **Not
+   IronPKI's.** Key exchange and the handshake are IronSocketLayer's and
+   ic-rustls's. IronPKI supplies certificate validation under the CNSA policy,
+   which uses ECDSA P-384 for authentication until composite codepoints
+   exist.
+3. *"Stand up PQC Certificate Authorities and roots of trust"*. **Both.** It
+   says "Verify the use of RSA 3K or P-384 as the base size for roots when
+   updating infrastructure", with the footnote "2K may be required for legacy
+   support in certain instances." **IronPKI:** issuance checks every CA key,
+   both the one a CA certificate certifies and the one that signs, against
+   that base size (`REQ-X509-094`). `IssuancePolicy::Cnsa` refuses a smaller
+   key, citing the advisory. `IssuancePolicy::General` issues it with
+   `IssuanceWarning::CaKeyBelowBaseSize`. `GeneralWithLegacyRsa2048 { reason }`
+   is the footnote's override, and needs the reason written down: an RSA key
+   from 2048 bits is then recorded as `LegacyRsa2048`. The CNSA policy has no
+   override, and refuses RSA CA keys of any size, because its classical half
+   is P-384. **Operator:** running the CA and holding its keys (IronKeys).
+4. *"Replace or reconfigure certificates, PKI, and code signing"*. **Both.** It
+   asks to "Replace or reissue certificates that rely on deprecated
+   algorithms with approved algorithms and PQC algorithms as new hardware
+   allows" and to "Re-sign software, firmware, and update packages using the
+   new algorithms." **IronPKI:** issues and validates P-384 and ML-DSA-87
+   certificates, and validates code-signing (`Purpose::CodeSigning`) and S/MIME
+   (`Purpose::EmailProtection`, which IronSecureMail needs) certificate paths
+   (`REQ-X509-093`). A code-signing path does not accept anyExtendedKeyUsage
+   in place of its purpose. **Operator:** re-signing packages, removing old
+   chains and anchors from configurations, and tracking certificate owners.
+5. *"Update and upgrade software and firmware to enable PQC"*. **Both.** It
+   asks: "After upgrading, configure the product to exclusively use the
+   approved cryptography profile. Do not leave non-PQC defaults in place."
+   **IronPKI:** the CNSA policy is exclusive (see above). The general default
+   is not, and is not meant for national-security systems. **Operator:**
+   choose `verify_cnsa_chain` or `verify_cnsa_dual`, and `IssuancePolicy::Cnsa`,
+   for those systems. IronPKI cannot make the choice for them.
+6. *"Triage non-upgradable systems and add live detection for residual weak
+   cryptography"*. **Operator.** Mitigation plans, isolation and live traffic
+   detection are deployment measures. The CNSA policy's interim, ECDSA P-384
+   alone, is the CNSA 1.0 route this action names.
+
+The advisory's own disclaimer applies to this mapping: reference to any
+product "does not constitute or imply its endorsement, recommendation, or
+favoring by the United States Government, and this guidance shall not be
+used for advertising or product endorsement purposes."
+
+### 5. The CISA alert
+
+The alert is operational and says nothing about cryptography. Among its
+measures are "Limit internet-facing assets", "Implement effective patch
+management", "Use principles of least privilege", "Collect and offload logs"
+and "Examine outgoing network traffic". **Operator**, for the services built
+on IronPKI. IronPKI fetches nothing and opens no connection (see "What it
+does not do"), so it adds no network exposure of its own.
+
+### 6. The Defense Critical Infrastructure Community Coordination Guide
+
+The guide concerns coordination between military installations and the
+utilities, commercial partners and local governments that supply their
+infrastructure. It contains nothing on cryptography and asks nothing of a
+library. **Operator and organisational.** At most, IronPKI's reports can be
+an input, for example an account of which certificate anchors a system
+depends on.
+
+### 7 and 8. Lattice cryptanalysis and CIRG's assessment
+
+The first paper gives quantum algorithms for random search Module-LWE that
+are quasi-polynomial in the ring degree when the module rank is
+polylogarithmic. The formalization proves its statements on ML-KEM-like
+schemes to hold from ring degree 2^29 for key recovery and 2^30 for message
+recovery, and on ML-DSA-like keys from 2^30 for recovery of s1. These are
+where the statements are proved to hold, not lower bounds. FIPS 203 and 204
+fix the degree at 256. The repository's README says: "The results are
+asymptotic, and the algorithms are not practical for the parameter sets of
+ML-KEM and ML-DSA." The other three papers are reductions between lattice
+problems and a classical public-key construction from GapSVP. None reaches a
+parameter set in use, and IronPKI changes no parameter because of them.
+
+CIRG finds the attack far short of compromising the current NIST standards.
+Its recommendations, with IronPKI's bearing on each:
+
+- *"We recommend continuing the transition to post-quantum cryptography."*
+  IronPKI issues and validates ML-DSA certificates.
+- *"We recommend that those adopting the current NIST standards choose the
+  highest security level each application can support."* The CNSA policy's
+  post-quantum chain is ML-DSA-87, the highest ML-DSA level.
+- *"We also encourage hybrids that combine schemes based on different
+  mathematical foundations"*. This is why the CNSA policy pairs ML-DSA-87 with
+  ECDSA P-384 and never accepts ML-DSA-87 alone. Until a composite is
+  available, the pairing is two chains (`verify_cnsa_dual`).
+- *"and we recommend designing agile systems so that individual schemes can be
+  replaced quickly if the need arises."* The allowlist is the caller's.
+
+IronPKI still refuses composite ML-DSA keys and signatures as unsupported
+(`REQ-CFG-011`). The composites IronCrypto 0.4 has pair ML-DSA with Ed25519
+or Ed448, which are outside both CNSA suites.

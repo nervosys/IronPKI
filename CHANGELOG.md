@@ -3,25 +3,51 @@
 ## Unreleased
 
 ### Added
-- `sign::CNSA2_ALGORITHMS` (`[ML-DSA-87]`, REQ-CFG-010): the allowlist for a
-  CNSA 2.0 deployment. With `x509::check_cnsa2_keys` it holds both the
-  signatures on a path, its CRLs and its OCSP responses, and the keys in
-  its certificates, to the suite.
+- A CNSA policy, hybrid with P-384 and never lattice-alone (the stack
+  owner's decision of 2026-12-03). `sign::CNSA2_ALGORITHMS` is its signature
+  list: ECDSA P-384 with SHA-384, the CNSA 1.0 interim, until IronCrypto
+  provides the ML-DSA-87 + ECDSA P-384 composite (REQ-CFG-010).
+  `x509::check_cnsa_keys` holds presented keys to P-384, and
+  `x509::verify_cnsa_chain` applies both and requires a P-384 anchor
+  (REQ-CFG-012). `x509::verify_cnsa_dual`, the interim hybrid, requires that
+  path and an ML-DSA-87 path for the same subject (REQ-CFG-013).
+- `x509::IssuancePolicy`, with `issue_with_policy` and
+  `self_signed_with_policy` returning `Issued` with its `IssuanceWarning`s.
+  Every CA key is held to the base size NSA CSA PP-26-4956 gives for roots,
+  "RSA 3K or P-384": refused under `Cnsa`, warned of under `General`, and
+  recorded as legacy under `GeneralWithLegacyRsa2048 { reason }`, the
+  advisory's footnote (REQ-X509-094). `Cnsa` also issues only P-384 keys,
+  signed with ECDSA P-384 (REQ-CFG-014).
+- `Purpose::CodeSigning` and `Purpose::EmailProtection`, and
+  `Purpose::accepts_any_extended_key_usage` (REQ-X509-093).
+
+### Changed
+- `sign::CNSA2_ALGORITHMS`, unreleased as `[ML-DSA-87]`, is the hybrid
+  policy's list above. ML-DSA-87 alone is refused under the policy.
+- `x509::check_cnsa2_keys` is unchanged and documented as the draft's key
+  rule, not the policy.
 
 ### Verification
-- Tests for ML-DSA-87 end-entity, intermediate and root certificates, CRLs
-  and OCSP responses under that list, for the refusal of ML-DSA-44 and
-  ML-DSA-65, and for the refusal of SLH-DSA, HSS/LMS and composite keys and
-  signature algorithms as unsupported (REQ-CFG-011).
+- `cnsa_policy_is_exclusive` enumerates every signature algorithm IronCrypto
+  names and fails if the policy admits one outside its permitted set, or if a
+  chain or an issuance outside it gets through. Adding ECDSA P-256 or
+  ML-DSA-87 to the list was seen to fail it.
+- Tests for P-384 paths, CRLs and OCSP responses under the policy and the
+  refusal of ML-DSA-87 alone; for dual chains, including a mismatched subject;
+  for the CA key base size under each issuance policy; and for the two new
+  purposes, including anyExtendedKeyUsage and extended-key-usage chaining.
+- Tests for the refusal of SLH-DSA, HSS/LMS and composite keys and signature
+  algorithms as unsupported (REQ-CFG-011).
 
 ### Documentation
+- `SECURITY.md` maps the NSA press release, both copies of the ONCD/NSA/CISA
+  joint statement, NSA CSA PP-26-4956 action by action, the CISA alert, the
+  CISA Defense Critical Infrastructure Community Coordination Guide, the four
+  formal-math lattice papers and CIRG's assessment to what IronPKI does and
+  what the operator must do. It claims no validation of any kind.
 - The README states what IronPKI supports for post-quantum signatures on
-  IronCrypto 0.4.0, and the gaps against CNSA 2.0: no HSS/LMS, SLH-DSA or
+  IronCrypto 0.4.0, the CNSA policy, and the gaps: no HSS/LMS, SLH-DSA or
   composite certificates, and no firmware or code-signature verification.
-  It cites NSA's 2026-12-02 press release. It does not claim validation of
-  any kind.
-- `SECURITY.md` cites the 2026-11-30 lattice result and CIRG's assessment,
-  pinned.
 
 ## 0.5.0 (2026-11-10)
 
