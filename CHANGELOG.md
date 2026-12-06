@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-06)
 
 Requires IronCrypto 0.7.0, below 0.8. Nothing in IronPKI's own API changed,
 but `sign` re-exports IronCrypto's `PublicKey` and `SignatureAlgorithm`, so
