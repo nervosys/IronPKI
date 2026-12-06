@@ -45,24 +45,24 @@ dependencies = [
 
 [[package]]
 name = "ic-cipher"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df05d587031fcb9bca8afe7d8f34dd2c85dd720aa4b583da848835822c8f0c42"
+checksum = "8aea1437de2cee79347daae06d26d7008f8c591984f3332021c98a08fbbfa25a"
 dependencies = [
  "ic-core",
 ]
 
 [[package]]
 name = "ic-core"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b221a94c7fe0db4d1834eea66b08bae6675094a90ee483efe87b6a8f0619fcd8"
+checksum = "84f45ecd91e5080167373a3d1ad703eaffc0769c22001bb624a04939a8235c2e"
 
 [[package]]
 name = "ic-drbg"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff74f9ea3180a8979b151722bf5d4e399a45ec5fb2558de4e0f013847aa7aed8"
+checksum = "aba3e59905308d31f8297122e3eac358c04176aac30f375737b181c1c4d06752"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -72,9 +72,9 @@ dependencies = [
 
 [[package]]
 name = "ic-ec"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdc47816faed8de9b1fd35ed1e36a058e0fd2a954578f61eb43c8e716c6fe579"
+checksum = "f7bf9ecb689f8a417632c2eb4d2d149a7881f299c86b27d67a044959394ffb3d"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -83,18 +83,18 @@ dependencies = [
 
 [[package]]
 name = "ic-hash"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c4ee5773742a4b862a6dab69da249787bc29360a5531ae0cf7c9e4deb3e24ea"
+checksum = "e01bc1567d6acd2d80641a7dd9190f259bcd99f65cca6e185b62de218daea013"
 dependencies = [
  "ic-core",
 ]
 
 [[package]]
 name = "ic-kdf"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3f4c2a39adf22306743ce06c1bab5cf9490d6e420250f542b61634d56b551ad"
+checksum = "7754df12bcf0e164a7fc0bfe5db0883a6c09b2ddb6c7b98d71efa1255fc818b9"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -104,9 +104,9 @@ dependencies = [
 
 [[package]]
 name = "ic-lms"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb37b7b3d67d33357c8c50475661157fb6012d99e32cf92083583904d7f2787f"
+checksum = "238a8e7ed65c8270fd76d2cdbfd4eea504f59457998fee2c52c8c308f3ff0cef"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -114,9 +114,9 @@ dependencies = [
 
 [[package]]
 name = "ic-mac"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5aa8f749a2ddc846b44c0f89938da3caa0351b1abe7e32d054575ca71901af62"
+checksum = "5720643db74a676e902a358dcc973243a533db401defbd58ae2aeb8fc9ffb633"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -125,9 +125,9 @@ dependencies = [
 
 [[package]]
 name = "ic-mldsa"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a59915a77d3e6cb06fc22e03125b40e3925434c259b0775046764c65dd524417"
+checksum = "e98b7225120cfdde5f40bedeaaaee3123f47b776c8a022fac87f96b515d43956"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -135,9 +135,9 @@ dependencies = [
 
 [[package]]
 name = "ic-pkix"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44c4c6d3c9f717e943f31de458c0d0c498b5793918ce73795843f1a162769930"
+checksum = "85107c31de6e70ef0b80ddbfa1cc67eacc16af907b1bcaf9d9bc401160a16cb9"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -147,9 +147,9 @@ dependencies = [
 
 [[package]]
 name = "ic-rsa"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f40ad4ffa7b0df87dac764bb7c8666a58a73c90db1da887af749a88b0c1f4d7"
+checksum = "4365f6503664caa0f5e2e4b4c08a5da305a254b9d8ac4a19be91a66a0af3152f"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -157,9 +157,9 @@ dependencies = [
 
 [[package]]
 name = "ic-sig"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c44b23e5e1a7e5dc5e15731d971ef836bea092b522c0ceaeebaeb0976e484d6"
+checksum = "6064350efb3157f23ca51835eabd5edafd0e65c629b1b0553f71a9eb7a038f47"
 dependencies = [
  "ic-core",
  "ic-ec",
@@ -173,9 +173,9 @@ dependencies = [
 
 [[package]]
 name = "ic-slhdsa"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f5c14ff4b406f1155a27d2a41ee2ea0a16e790863150e81ec0c301f435338d7"
+checksum = "017e168210fd2b7117c1b5a9e67214f441e0772e0390214b26069d2643961d6a"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "ironpki"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ic-core",
  "ic-hash",

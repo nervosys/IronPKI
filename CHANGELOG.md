@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+Requires IronCrypto 0.7.0, below 0.8. Nothing in IronPKI's own API changed,
+but `sign` re-exports IronCrypto's `PublicKey` and `SignatureAlgorithm`, so
+those types are now IronCrypto 0.7's, and a caller on 0.4 must move with it.
+0.7's `SignatureAlgorithm` adds `MlDsa87EcdsaP384Sha512` (composite ML-DSA-87
+with ECDSA P-384, RFC 10073); IronPKI refuses it, like every composite.
+
+### Changed
+- IronCrypto 0.4.0 to 0.7.0, so that a workspace on IronCrypto 0.7 links one
+  copy of it. No source change was needed.
+
 ### Added
 - `sign::CNSA2_ALGORITHMS` (`[ML-DSA-87]`, REQ-CFG-010): the allowlist for a
   CNSA 2.0 deployment. With `x509::check_cnsa2_keys` it holds both the
@@ -13,13 +23,18 @@
   and OCSP responses under that list, for the refusal of ML-DSA-44 and
   ML-DSA-65, and for the refusal of SLH-DSA, HSS/LMS and composite keys and
   signature algorithms as unsupported (REQ-CFG-011).
+- That test now covers every composite IronCrypto implements, each key at its
+  own length, and keeps all four composite algorithms out of
+  `sign::VERIFY_ALGORITHMS`.
 
 ### Documentation
 - The README states what IronPKI supports for post-quantum signatures on
-  IronCrypto 0.4.0, and the gaps against CNSA 2.0: no HSS/LMS, SLH-DSA or
+  IronCrypto 0.7.0, and the gaps against CNSA 2.0: no HSS/LMS, SLH-DSA or
   composite certificates, and no firmware or code-signature verification.
   It cites NSA's 2026-12-02 press release. It does not claim validation of
   any kind.
+- XMSS: IronCrypto 0.7.0 verifies it (`ic-xmss`); IronPKI does not use it in
+  certificates.
 - `SECURITY.md` cites the 2026-11-30 lattice result and CIRG's assessment,
   pinned.
 

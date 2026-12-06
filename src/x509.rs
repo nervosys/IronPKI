@@ -7792,7 +7792,7 @@ mod chain_tests {
     #[test]
     fn slh_dsa_hss_lms_and_composite_keys_and_signatures_are_unsupported() {
         use ic_pkix::oid;
-        let composite = ic_sig::composite::Composite::ALL[0].oid();
+        use ic_sig::composite::Composite;
         let spki = |id: &[u8], key: &[u8]| {
             let mut alg = Vec::new();
             push_tlv(&mut alg, T_OID, id);
@@ -7808,22 +7808,27 @@ mod chain_tests {
         // SLH-DSA-SHA2-128s keys are 32 bytes (FIPS 205). An HSS/LMS key
         // that IronCrypto accepts: L = 1, LMS_SHA256_M32_H5 (5),
         // LMOTS_SHA256_N32_W8 (4), then I (16 bytes) and K (32 bytes)
-        // (RFC 8554 section 5.3). A composite ML-DSA-44 and Ed25519 key is
-        // 1312 + 32 bytes.
+        // (RFC 8554 section 5.3). Each composite key is given its own length,
+        // so it is refused as a composite, not as a malformed key.
         let mut hss = Vec::new();
         for word in [1u32, 5, 4] {
             hss.extend_from_slice(&word.to_be_bytes());
         }
         hss.extend_from_slice(&[7u8; 48]);
-        for (what, spki) in [
+        let mut keys = vec![
             ("slh-dsa", spki(oid::SLH_DSA_SHA2_128S, &[0x5a; 32])),
             ("hss-lms", spki(oid::HSS_LMS, &hss)),
-            ("composite", spki(composite, &[0x5a; 1312 + 32])),
-        ] {
+        ];
+        let mut ids = vec![oid::SLH_DSA_SHA2_128S, oid::HSS_LMS];
+        for c in Composite::ALL {
+            keys.push((c.id(), spki(c.oid(), &vec![0x5a; c.public_key_len()])));
+            ids.push(c.oid());
+        }
+        for (what, spki) in keys {
             let e = sign::public_key(&spki).unwrap_err();
             assert_eq!(e.kind(), ErrorKind::UnsupportedCertificate, "{what}");
         }
-        for id in [oid::SLH_DSA_SHA2_128S, oid::HSS_LMS, composite] {
+        for id in ids {
             let mut alg = Vec::new();
             push_tlv(&mut alg, T_OID, id);
             assert_eq!(
@@ -7836,7 +7841,9 @@ mod chain_tests {
             SignatureScheme::SlhDsaSha2_128s,
             SignatureScheme::SlhDsaShake_256f,
             SignatureScheme::MlDsa44Ed25519Sha512,
+            SignatureScheme::MlDsa65Ed25519Sha512,
             SignatureScheme::MlDsa87Ed448Shake256,
+            SignatureScheme::MlDsa87EcdsaP384Sha512,
         ] {
             assert!(
                 !sign::VERIFY_ALGORITHMS.contains(&algorithm),
