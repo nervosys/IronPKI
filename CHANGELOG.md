@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+Requires IronCrypto 0.8.0, for `ic_sig::verify_streamed`.
+
+### Fixed
+- `verify_chain_fixed` allocated on the heap for an ML-DSA signature, in a
+  build with `std` on IronCrypto 0.5 or later, because IronCrypto's default
+  ML-DSA verifier holds its matrix there, although `FixedChainReport`
+  says the search runs without allocation. Every
+  signature (certificates, CRLs, OCSP responses, certification requests) is
+  now verified through `ic_sig::verify_streamed`, which allocates nothing.
+  ML-DSA verification is about 1.3 to 2.3 times slower; results are the
+  same. `REQ-X509-093`, `tests/no_alloc.rs`.
+
+### Changed
+- `Cargo.toml` denies `unsafe` code instead of forbidding it, so that
+  `tests/no_alloc.rs` can wrap the system allocator to count its calls.
+  `src/lib.rs` forbids `unsafe` in the library itself.
+
 ## 0.6.0 (2026-12-06)
 
 Requires IronCrypto 0.7.0, below 0.8. Nothing in IronPKI's own API changed,

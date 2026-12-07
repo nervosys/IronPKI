@@ -26,7 +26,9 @@
 - `no_std` with `alloc` first; anything needing `std` goes behind the `std`
   feature.
 - Nothing panics on input. Return an `Error`.
-- No `unsafe` code.
+- No `unsafe` code. `src/lib.rs` forbids it in the library. The one exception
+  is the counting allocator in `tests/no_alloc.rs`, which wraps the system
+  allocator; it is why `Cargo.toml` denies `unsafe` rather than forbidding it.
 - What is not evaluated fails closed: an unknown critical extension, a
   name-constraint form with no matching rule. Nothing is silently ignored.
 - Nothing is fetched. Time, trust anchors, CRLs and OCSP responses come from

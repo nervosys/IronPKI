@@ -22,6 +22,7 @@
 //! a path ended at by its subject and key. See `docs/REQUIREMENTS.md` for
 //! what its two consumers need and what is still missing.
 #![cfg_attr(not(feature = "std"), no_std)]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 

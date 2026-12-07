@@ -1,7 +1,7 @@
 //! The boundary to IronCrypto's signature code.
 //!
-//! Nothing here implements a signature: verification is `ic_sig::verify`,
-//! and signing goes through whatever `ic_core::sig::Signer` the caller
+//! Nothing here implements a signature: verification is
+//! `ic_sig::verify_streamed`, and signing goes through whatever `ic_core::sig::Signer` the caller
 //! holds. This module turns IronCrypto's errors into this crate's, and
 //! limits the key types to the ones this crate's rules have been written
 //! and tested for.
@@ -92,13 +92,19 @@ pub(crate) fn public_key(spki: &[u8]) -> Result<PublicKey<'_>> {
 /// A signature that does not verify, for any reason, is `bad-signature`; a
 /// key that is not a key for `algorithm` is `key-algorithm-mismatch`; an RSA
 /// key outside the sizes IronCrypto accepts is `unsupported-certificate`.
+///
+/// REQ-X509-093: through `ic_sig::verify_streamed`, which allocates nothing
+/// for any algorithm, so that `verify_chain_fixed`, the CRL checks it makes
+/// and OCSP verification allocate nothing for a signature. `ic_sig::verify`
+/// holds an ML-DSA matrix on the heap with `std`. The cost is ML-DSA
+/// verification about 1.3 to 2.3 times slower; the result is the same.
 pub(crate) fn verify(
     algorithm: SignatureAlgorithm,
     key: &PublicKey<'_>,
     message: &[u8],
     signature: &[u8],
 ) -> Result<()> {
-    ic_sig::verify(algorithm, key, message, signature).map_err(|e| match e.kind() {
+    ic_sig::verify_streamed(algorithm, key, message, signature).map_err(|e| match e.kind() {
         ic_core::ErrorKind::ModuleErrorState
         | ic_core::ErrorKind::SelfTestFailed
         | ic_core::ErrorKind::NotApprovedInFipsMode => Error::from(e),

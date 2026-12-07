@@ -37,5 +37,7 @@ default = ["std"]
 std = ["ic-core/std", "ic-sig/std", "ic-pkix/std", "ic-hash/std"]
 
 [lints.rust]
-unsafe_code = "forbid"
+# `deny`, not `forbid`: tests/no_alloc.rs allows it for its counting
+# allocator. The library forbids it itself, in src/lib.rs.
+unsafe_code = "deny"
 missing_docs = "warn"
