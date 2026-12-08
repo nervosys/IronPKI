@@ -36,7 +36,7 @@ become one implementation.
 
 The crate is `no_std` with `alloc` without its default `std` feature, forbids
 unsafe code, and depends only on IronCrypto (`ic-core`, `ic-sig`, `ic-pkix`,
-`ic-hash`, 0.7.0 or later). Signatures are verified by `ic-sig`, and the tests
+`ic-hash`, 0.8.0 or later). Signatures are verified by `ic-sig`, and the tests
 sign with its `SoftwareSigner`; nothing here implements a primitive.
 
 ## Post-quantum certificates and CNSA 2.0
@@ -56,17 +56,17 @@ read for this document.
 "Immediate Actions to Push Toward Post-Quantum" (2026-12-01) to this section
 once the owner supplies the PDF. Nothing here is attributed to it. -->
 
-This is what IronPKI does and does not do, on IronCrypto 0.7.0. It is a
+This is what IronPKI does and does not do, on IronCrypto 0.8.0. It is a
 statement of support, not of validation: neither IronPKI nor IronCrypto is
 FIPS 140-3 validated, and nothing here is approved by NSA.
 
 | Algorithm | In certificates, CRLs and OCSP responses |
 | --- | --- |
 | ML-DSA-44, -65, -87 (FIPS 204, RFC 9881) | Keys and signatures: parsed, issued and verified. All three are in the default allowlist, `sign::VERIFY_ALGORITHMS`. |
-| Composite ML-DSA (RFC 10073) | Not supported. IronCrypto 0.7.0 verifies the four it implements, ML-DSA-87 with ECDSA P-384 among them, but IronPKI refuses such a key or signature algorithm as `unsupported-certificate`. |
+| Composite ML-DSA (RFC 10073) | Not supported. IronCrypto 0.8.0 verifies the four it implements, ML-DSA-87 with ECDSA P-384 among them, but IronPKI refuses such a key or signature algorithm as `unsupported-certificate`. |
 | SLH-DSA (FIPS 205, all twelve parameter sets) | Not supported in certificates, for the same reason. |
-| HSS/LMS (RFC 8554, SP 800-208) | Not supported in certificates, for the same reason. IronCrypto 0.7.0 reads an HSS/LMS key in an X.509 `SubjectPublicKeyInfo` (RFC 9802 is the X.509 profile for HSS and XMSS; RFC 9708 is the CMS profile, and RFC 9802 points to it for the HSS identifier) and verifies a signature; IronPKI does not use either. |
-| XMSS | Not supported in certificates. IronCrypto 0.7.0 verifies XMSS and XMSS^MT signatures (`ic-xmss`, RFC 8391); IronPKI does not use it. |
+| HSS/LMS (RFC 8554, SP 800-208) | Not supported in certificates, for the same reason. IronCrypto 0.8.0 reads an HSS/LMS key in an X.509 `SubjectPublicKeyInfo` (RFC 9802 is the X.509 profile for HSS and XMSS; RFC 9708 is the CMS profile, and RFC 9802 points to it for the HSS identifier) and verifies a signature; IronPKI does not use either. |
+| XMSS | Not supported in certificates. IronCrypto 0.8.0 verifies XMSS and XMSS^MT signatures (`ic-xmss`, RFC 8391); IronPKI does not use it. |
 | ML-KEM-1024 | A certificate with an ML-KEM-1024 key is recognised by its algorithm and passes `x509::check_cnsa2_keys`; its key is not read. |
 
 ### Gaps against CNSA 2.0

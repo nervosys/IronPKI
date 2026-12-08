@@ -1,6 +1,6 @@
 [package]
 name = "ironpki"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.88"
 license = "AGPL-3.0-or-later"
@@ -13,24 +13,25 @@ categories = ["cryptography", "no-std"]
 publish = true
 
 [dependencies]
-# IronCrypto supplies every primitive and every encoding of one. 0.7.0 is the
-# minimum, so a workspace on IronCrypto 0.7 links one copy of it, not 0.4
-# beside it; `sign` re-exports its `PublicKey` and `SignatureAlgorithm`.
-# Earlier floors still hold: from 0.3.0 its hashes refuse once the module is
-# in its error state, and 0.3.1 clears vector registers and dead stack after
-# code that handles secrets.
-ic-core = { version = "0.7.0", default-features = false }
-ic-sig = { version = "0.7.0", default-features = false }
-ic-pkix = { version = "0.7.0", default-features = false }
-ic-hash = { version = "0.7.0", default-features = false }
+# IronCrypto supplies every primitive and every encoding of one. 0.8.0 is the
+# minimum, for `ic_sig::verify_streamed` (`REQ-X509-093`) and so a workspace
+# on IronCrypto 0.8 links one copy of it, not 0.7 beside it; `sign`
+# re-exports its `PublicKey` and `SignatureAlgorithm`. Earlier floors still
+# hold: from 0.3.0 its hashes refuse once the module is in its error state,
+# and 0.3.1 clears vector registers and dead stack after code that handles
+# secrets.
+ic-core = { version = "0.8.0", default-features = false }
+ic-sig = { version = "0.8.0", default-features = false }
+ic-pkix = { version = "0.8.0", default-features = false }
+ic-hash = { version = "0.8.0", default-features = false }
 
 # The tests issue the chains they validate. Signing is ic-sig's; ic-rsa is
 # here to generate RSA keys, and ic-drbg for randomness.
 [dev-dependencies]
-ic-drbg = { version = "0.7.0", features = ["std"] }
-ic-rsa = { version = "0.7.0" }
+ic-drbg = { version = "0.8.0", features = ["std"] }
+ic-rsa = { version = "0.8.0" }
 # For reading the JSON vector file.
-ic-json = { version = "0.7.0" }
+ic-json = { version = "0.8.0" }
 
 [features]
 default = ["std"]

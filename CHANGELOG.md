@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-08)
 
-Requires IronCrypto 0.8.0, for `ic_sig::verify_streamed`.
+Requires IronCrypto 0.8.0, below 0.9, for `ic_sig::verify_streamed`. Nothing
+in IronPKI's own API changed, but `sign` re-exports IronCrypto's `PublicKey`
+and `SignatureAlgorithm`, so those types are now IronCrypto 0.8's, and a
+caller on 0.7 must move with it.
 
 ### Fixed
 - `verify_chain_fixed` allocated on the heap for an ML-DSA signature, in a
@@ -15,6 +18,7 @@ Requires IronCrypto 0.8.0, for `ic_sig::verify_streamed`.
   same. `REQ-X509-093`, `tests/no_alloc.rs`.
 
 ### Changed
+- IronCrypto 0.7.0 to 0.8.0, in the crate and the fuzz workspace.
 - `Cargo.toml` denies `unsafe` code instead of forbidding it, so that
   `tests/no_alloc.rs` can wrap the system allocator to count its calls.
   `src/lib.rs` forbids `unsafe` in the library itself.

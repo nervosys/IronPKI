@@ -15,10 +15,10 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 ironpki = { path = ".." }
-ic-core = { version = "0.7.0" }
-ic-drbg = { version = "0.7.0" }
-ic-pkix = { version = "0.7.0" }
-ic-sig = { version = "0.7.0" }
+ic-core = { version = "0.8.0" }
+ic-drbg = { version = "0.8.0" }
+ic-pkix = { version = "0.8.0" }
+ic-sig = { version = "0.8.0" }
 
 [lib]
 path = "src/lib.rs"
