@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Requires IronCrypto 0.11.0, below 0.12. Nothing in IronPKI's own API changed,
+but `sign` re-exports IronCrypto's `PublicKey` and `SignatureAlgorithm`, so
+those types are now IronCrypto 0.11's, and a caller on 0.8 must move with it.
+Neither type changed shape between 0.8 and 0.11; `ic-sig` 0.11 adds ML-DSA to
+COSE and `ic-pkix` 0.11 adds timestamping OIDs, which IronPKI does not use.
+
+### Changed
+- IronCrypto 0.8.0 to 0.11.0, in the crate and the fuzz workspace, so that a
+  workspace on IronCrypto 0.11 links one copy of it. No source change was
+  needed.
+
 ## 0.7.0 (2026-12-08)
 
 Requires IronCrypto 0.8.0, below 0.9, for `ic_sig::verify_streamed`. Nothing
